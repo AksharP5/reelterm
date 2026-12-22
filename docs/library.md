@@ -53,7 +53,7 @@ Package {
 
 The parts, from the recording up:
 
-| | |
+| Name | What it is |
 |---|---|
 | `load`, `Reel` | A recording. `trim`, `tighten` (pauses and speed), `mark`, `encode`. |
 | `Veil` | Redaction. `learn` finds the secrets, `masks` says which cells to hide, `rewrite` makes a clean recording. |

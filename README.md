@@ -79,7 +79,7 @@ All six are the same moment of the same recording. A theme is 21 colors, and [yo
 
 ## Commands
 
-| | |
+| Command | What it does |
 |---|---|
 | `record [FILE]` | Records your shell. `-c 'cargo test'` records one command and passes on its exit status. `--take FILE` performs a [script](docs/takes.md) instead of recording you. |
 | `render FILE` | Makes an `.mp4`, `.webm`, `.mov`, `.mkv`, `.gif` or `.y4m`. `-o -` writes raw frames to a pipe. |
@@ -91,7 +91,7 @@ All six are the same moment of the same recording. A theme is 21 colors, and [yo
 
 The options you'll reach for, on `render` and `still`:
 
-| | |
+| Option | What it does |
 |---|---|
 | `--theme`, `--font`, `--title` | The look. `--font` takes `jetbrains`, `plex`, a font file or an installed family such as `"Fira Code"`. |
 | `--size` | `720p`, `1080p`, `1440p`, `4k`, `square`, `vertical` or `WxH`. |

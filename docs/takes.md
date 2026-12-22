@@ -20,7 +20,7 @@ reelterm record hello.cast --take hello.take
 
 The typing has a human rhythm, and the same take always has the same one.
 
-| | |
+| Line | What it does |
 |---|---|
 | `size 90x26` | The terminal. Comes before anything runs. |
 | `shell bash --norc` | What to run in it. The default is `bash` without your settings. |
