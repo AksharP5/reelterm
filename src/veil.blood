@@ -1,0 +1,187 @@
+/// Redaction. A secret is read off the finished screen, not out of the byte stream: programs color,
+/// wrap and echo text a piece at a time, and only the screen shows what a viewer would see. Once
+/// a rule finds one anywhere in the recording, it is hidden everywhere, half-typed copies too.
+namespace reelterm
+
+/// One pattern. Where it has a group, only the group is secret.
+priv const RULES: [str; 9] = [
+    // Keys with a recognizable prefix: AWS, GitHub, GitLab, Slack, npm, Google, OpenAI and Anthropic, Stripe.
+    "\\b(?:AKIA|ASIA)[0-9A-Z]{16}\\b"
+    "\\b(?:gh[pousr]_|github_pat_|glpat-|npm_)[A-Za-z0-9_-]{16,}"
+    "\\bxox[abeoprs]-[A-Za-z0-9-]{10,}"
+    "\\bAIza[0-9A-Za-z_-]{30,}"
+    "\\b(?:sk|pk|rk)[-_][A-Za-z0-9_-]{16,}"
+    "\\beyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}"
+    "(?i)\\bbearer\\s+([A-Za-z0-9._~+/=-]{8,})"
+    // password=..., "api_key": "...", SOME_TOKEN=...
+    "(?i)(?:password|passwd|passphrase|secret|token|api_?key|access_?key|private_?key)[\"']?\\s*[=:]\\s*[\"']?([^\\s\"'$█]{4,})"
+    // https://user:password@host
+    "://[^/\\s:@]+:([^@\\s█]+)@"
+]
+
+/// Matches this short could be any word, so they are only hidden where the rule found them.
+priv const DISTINCT: u64 = 6
+/// This much of a secret is hidden wherever it appears, as when a table cuts it off.
+priv const TELLING: u64 = 8
+
+/// Something to hide, with what led up to it everywhere a rule found it: up to `LEAD_LEN` bytes, or
+/// nothing for one that starts its line.
+priv struct Secret {
+    text: str
+    leads: Vec<str>
+    /// Seen with the cursor elsewhere, so finished and not still being typed.
+    settled: bool
+}
+
+priv const LEAD_LEN: u64 = 12
+
+pub struct Veil {
+    priv rules: Vec<regex.Matcher>
+    priv secrets: Vec<Secret>
+}
+
+/// A line as it reads: rows the terminal wrapped are joined back together.
+priv struct Line {
+    text: str
+    /// The cell, counted across the grid, that each byte of `text` is in.
+    cells: Vec<u32>
+    /// The byte the cursor sits at, if it is on this line.
+    cursor: Option<u64>
+}
+
+/// A veil that hides what `patterns` match, and unless `builtin` is off, common credentials.
+pub fn Veil.new(builtin: bool, patterns: [str]) -> Veil fails { Fault } {
+    let rules: Vec<regex.Matcher> = []
+    let first = if builtin { 0u64 } else { RULES.len() }
+    for i in first..RULES.len() + patterns.len() {
+        let pattern = if i < RULES.len() { RULES[i].clone() } else { patterns[i - RULES.len()].clone() }
+        let rule = regex.Matcher.compile(pattern, regex.CompileOptions { budget: .Runtime }) catch {
+            e => fail Fault { msg: "'$pattern' is not a usable pattern: $e" }
+        }
+        rules.push(move rule)
+    }
+    Veil { rules: move rules, secrets: [] }
+}
+
+pub fn Veil.found(v: Veil) -> u64 { v.secrets.len() }
+
+priv fn read_line(t: vt.Terminal, from: u64, to: u64) -> Line {
+    let line = Line { text: "", cells: [], cursor: .None }
+    let cursor = t.cursor()
+    let filled: u64 = 0
+    for row in from..to {
+        for col in 0..t.cols() {
+            if cursor.row == row && cursor.col == col { line.cursor = .Some(line.text.len()) }
+            let cell = t.cell(row, col)
+            if cell.width() is .WideTail || cell.width() is .WideHead { continue }
+            match cell.content() {
+                .Scalar(c) => std.text.push_scalar(mut line.text, c)
+                .Grapheme(_) => line.text.push(t.grapheme_at(row, col))
+                _ => line.text.push(" ")
+            }
+            while line.cells.len() < line.text.len() { line.cells.push((row * t.cols() + col).to_u32()) }
+            if !line.text.ends_with(" ") { filled = line.text.len() }
+        }
+    }
+    let end = std.num.max(filled, line.cursor ?? 0)
+    line.text = line.text[..end].clone()
+    line
+}
+
+/// Calls `f` with every line on screen and whether any of its rows is not in `known`.
+priv fn each_line(t: vt.Terminal, known: Set<vt.RowKey>, f: (Line) -> ()) {
+    let from: u64 = 0
+    let fresh = false
+    for row in 0..t.rows() {
+        fresh = fresh || !known.contains(t.row_key(row))
+        if row + 1 < t.rows() && t.row_wrapped(row) { continue }
+        if fresh { f(read_line(t, from, row + 1)) }
+        from = row + 1
+        fresh = false
+    }
+}
+
+priv fn note(mut seen: Vec<Secret>, move text: str, move lead: str, settled: bool) {
+    for s in mut seen {
+        if s.text != text { continue }
+        s.settled = s.settled || settled
+        if !s.leads.contains(lead) { s.leads.push(move lead) }
+        return
+    }
+    seen.push(Secret { text: move text, leads: [move lead], settled })
+}
+
+/// Finds every secret `reel` ever shows, so that `masks` can hide them from their first letter.
+pub fn Veil.learn(mut v: Veil, reel: Reel) {
+    if v.rules.is_empty() { return }
+    let t = vt.Terminal.new(reel.rows, reel.cols)
+    let known: Set<vt.RowKey> = Set.new()
+    let in_key = false
+    let seen: Vec<Secret> = []
+    for e in reel.events {
+        if e.what is .Mark(_) { continue }
+        e.what.play(mut t)
+        each_line(t, known) { line =>
+            // A private key is the lines between its markers.
+            if line.text.contains("PRIVATE KEY-----") { in_key = line.text.contains("BEGIN") } else if in_key && line.text.len() >= DISTINCT {
+                note(mut seen, line.text.trim().clone(), "", true)
+            }
+            for rule in v.rules {
+                for hit in rule.captures_all(line.text) {
+                    let span = hit.group(1) ?? hit.group(0) ?? (0u64, 0u64)
+                    if span.0 >= span.1 { continue }
+                    let lead_from = line.text.floor_char_boundary(span.0.saturating_sub(LEAD_LEN))
+                    note(mut seen, line.text[span.0..span.1].clone(), line.text[lead_from..span.0].clone(), line.cursor != .Some(span.1))
+                }
+            }
+        }
+        known = Set.new()
+        for row in 0..t.rows() { known.insert(t.row_key(row)) }
+    }
+    // A typed secret is found once per letter; only the finished one counts.
+    for s in seen {
+        let whole = s.settled
+        if !whole { whole = !seen.any { other => other.text.len() > s.text.len() && other.text.starts_with(s.text) } }
+        if whole { v.secrets.push(s.clone()) }
+    }
+}
+
+/// Whether `text`, something a recording carries but never shows, gives away a secret.
+pub fn Veil.gives_away(v: Veil, text: str) -> bool {
+    for rule in v.rules { if rule.captures(text).is_some() { return true } }
+    for s in v.secrets { if text.contains(s.text) { return true } }
+    false
+}
+
+/// Which cells of `t` to hide, row by row; empty when there is nothing to hide.
+pub fn Veil.masks(v: Veil, t: vt.Terminal) -> Vec<bool> {
+    if v.secrets.is_empty() { return [] }
+    let out: Vec<bool> = Vec.filled(t.rows() * t.cols(), false)
+    each_line(t, Set.new()) { line =>
+        let text: [u8] = line.text
+        for s in v.secrets {
+            let secret: [u8] = s.text
+            for i in 0..text.len() {
+                if text[i] != secret[0] { continue }
+                let k: u64 = 0
+                while k < secret.len() && i + k < text.len() && text[i + k] == secret[k] { k += 1 }
+                let led = false
+                for l in s.leads {
+                    let lead: [u8] = l
+                    if i >= lead.len() && text[i - lead.len()..i] == lead && (i == 0 || !lead.is_empty()) { led = true }
+                }
+                let stops = i + k == text.len() || line.cursor == .Some(i + k)
+                let hide = if secret.len() < DISTINCT { led && (stops || k == secret.len()) } else {
+                    k == secret.len() || k >= TELLING || (stops && (led || k >= 3))
+                }
+                if !hide { continue }
+                for b in i..i + k {
+                    let cell = line.cells[b].to_u64()
+                    out[cell] = true
+                    if t.cell(cell / t.cols(), cell % t.cols()).width() is .Wide { out[cell + 1] = true }
+                }
+            }
+        }
+    }
+    out
+}

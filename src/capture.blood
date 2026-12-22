@@ -1,0 +1,60 @@
+/// Turns raw terminal output into recorded events. Output bytes are all a recording holds:
+/// what is typed reaches the child directly and is never written down, so a password prompt that
+/// does not echo leaves nothing behind.
+namespace reelterm
+
+/// Encoded events waiting for the disk. `carry` holds the bytes of a character split across two
+/// reads, because an event has to be valid text by itself.
+pub struct Capture {
+    pub pending: std.bytes.Bytes
+    pub count: u64 = 0
+    priv carry: std.bytes.Bytes
+    priv started: u64
+}
+
+/// Enough to batch a flood of output into a few writes, small enough to lose little in a crash.
+pub const FLUSH_BYTES: u64 = 65_536
+
+pub fn Capture.new(cols: u64, rows: u64, title: str) -> Capture {
+    let pending = std.bytes.Bytes.with_capacity(FLUSH_BYTES * 2)
+    write_header(mut pending, cols, rows, title)
+    Capture { pending, carry: std.bytes.Bytes.new(), started: std.perf.now_ns() }
+}
+
+pub fn Capture.elapsed(c: Capture) -> u64 { std.perf.now_ns().saturating_sub(c.started) }
+
+priv fn Capture.put(mut c: Capture, what: What) {
+    let at = c.elapsed()
+    write_event(mut c.pending, at, what)
+    c.count += 1
+}
+
+pub fn Capture.output(mut c: Capture, bytes: [u8]) {
+    if c.carry.is_empty() {
+        let whole = std.bytes.utf8_safe_prefix_len(bytes, bytes.len())
+        if whole > 0 { c.put(.Output(std.text.from_utf8_lossy(bytes[..whole]))) }
+        c.carry.push_bytes(bytes[whole..])
+        return
+    }
+    c.carry.push_bytes(bytes)
+    let joined = std.mem.replace(mut c.carry, std.bytes.Bytes.new())
+    c.output(joined)
+}
+
+pub fn Capture.resize(mut c: Capture, cols: u64, rows: u64) { c.put(.Resize { cols, rows }) }
+
+pub fn Capture.mark(mut c: Capture, label: str) { c.put(.Mark(label.clone())) }
+
+/// Hands everything pending to `file`.
+pub fn Capture.flush(mut c: Capture, file: std.os.Fd) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if c.pending.is_empty() { return }
+    std.sys.Fs.write_all(file, c.pending)?
+    c.pending.clear()
+}
+
+/// The last event: whatever an unfinished character left behind, then a timestamp so the final
+/// pause before exit is kept.
+pub fn Capture.finish(mut c: Capture) {
+    let rest = std.mem.replace(mut c.carry, std.bytes.Bytes.new())
+    c.put(.Output(std.text.from_utf8_lossy(rest)))
+}

@@ -1,0 +1,140 @@
+/// `reelterm record`: runs a program on a PTY between you and your terminal, and writes down what
+/// it prints.
+namespace reelterm
+
+/// Set in the recorded program's environment, so a recording inside a recording is refused.
+pub const NESTED_VAR: str = "REELTERM_RECORDING"
+
+priv const TTY: u64 = 1
+priv const CHILD: u64 = 2
+priv const SIGNAL: u64 = 3
+/// How often an idle session checks for a resize and flushes to disk.
+priv const TICK: u64 = 100 * MILLI
+/// Keys and pastes are handed over in pieces a PTY always has room for once it reports space.
+priv const INPUT_CHUNK: u64 = 512
+
+pub fn pty_fd(p: pty.Pty) -> i32 fails { std.sys.IoError } {
+    match p.wait_handle() {
+        .PosixFd(fd) => fd
+        .WindowsPipe(_) => fail std.sys.io(.Invalid, "pty")
+    }
+}
+
+/// Relays between the terminal and the child until the child hangs up or a signal ends the run.
+priv fn relay(mut child: pty.Pty, tty: std.os.Fd, file: std.os.Fd, signals: std.sys.SignalWatcher, mut take: Capture, size: std.sys.Winsize)
+    needs { pty.PtySys, std.os.Libc, std.sys.Poll, std.sys.Tty, std.sys.Fs, std.sys.Signals }
+    fails { std.sys.IoError } {
+    let master = pty_fd(child)?
+    std.os.fcntl_nonblocking(master, true) catch { std.os.Errno { code } => fail std.sys.io_of(code, "pty") }
+    let poller = std.sys.Poll.open()?
+    defer { let _ = try std.sys.Poll.close(mut poller) }
+    let readable = std.sys.Interest.of(.Readable)
+    std.sys.Poll.register_fd(mut poller, tty.borrow(), std.sys.Token { raw: TTY }, readable)?
+    std.sys.Poll.register(mut poller, master, std.sys.Token { raw: CHILD }, readable)?
+    if std.sys.Signals.poll_fd(signals) is .Some(fd) {
+        std.sys.Poll.register_fd(mut poller, fd, std.sys.Token { raw: SIGNAL }, readable)?
+    }
+
+    let events: Vec<std.sys.PollEvent> = []
+    let screen = std.bytes.Bytes.with_capacity(65_536)
+    let typed = std.bytes.Bytes.new()
+    let grid = size
+    let flushed: u64 = 0
+    let blocked = false
+    loop {
+        std.sys.Poll.wait(mut poller, mut events, .Some(TICK))?
+        let now = std.sys.Tty.winsize(tty)?
+        if (now.rows != grid.rows || now.cols != grid.cols) && now.rows > 0 && now.cols > 0 {
+            grid = now
+            child.resize(pty.WinSize.new(now.rows, now.cols))?
+            take.resize(now.cols.to_u64(), now.rows.to_u64())
+        }
+        for e in events {
+            if e.token.raw == SIGNAL { return }
+            if e.token.raw == TTY {
+                if std.sys.Fs.read_some(tty, mut typed)? == 0 { return }
+            }
+            if e.token.raw == CHILD && (e.readable || e.hangup) {
+                screen.clear()
+                let n = try { child.read_some(mut screen)? } catch {
+                    std.sys.IoError { kind: .WouldBlock, .. } => continue
+                    err => fail err
+                }
+                if n == 0 { return }
+                std.sys.Fs.write_all(tty, screen)?
+                take.output(screen)
+            }
+        }
+        if !typed.is_empty() {
+            let part = std.num.min(typed.len(), INPUT_CHUNK)
+            let sent = try { child.write_some(typed.view_of()[..part])? } catch {
+                std.sys.IoError { kind: .WouldBlock, .. } => 0
+                err => fail err
+            }
+            typed.consume(sent)
+        }
+        // Ask for room only while something waits for it, or an idle PTY would wake us forever.
+        let waiting = !typed.is_empty()
+        if waiting != blocked {
+            blocked = waiting
+            let want = if waiting { readable.with(.Writable) } else { readable }
+            std.sys.Poll.modify(mut poller, master, std.sys.Token { raw: CHILD }, want)?
+        }
+        let t = take.elapsed()
+        if take.pending.len() >= FLUSH_BYTES || t - flushed >= TICK {
+            take.flush(file)?
+            flushed = t
+        }
+    }
+}
+
+pub struct RecordOptions {
+    pub path: str
+    pub command: Vec<str> = []
+    pub title: str = ""
+}
+
+/// Opens a recording for writing, readable by its owner only: until it is redacted it can hold
+/// anything that was on screen.
+pub fn create_recording(path: str) -> std.os.Fd needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .Truncate, 0o600)?
+    file
+}
+
+/// Records until the program exits, and answers how it ended.
+pub fn record(o: RecordOptions) -> pty.ExitStatus
+    needs { pty.PtySys, std.os.Libc, std.sys.Poll, std.sys.Tty, std.sys.Fs, std.sys.Signals, std.sys.Env }
+    fails { Fault } {
+    if std.sys.Env.var(NESTED_VAR) is .Some(_) {
+        fail Fault { msg: "already recording; finish this session (exit) before starting another" }
+    }
+    let command = o.command.clone()
+    if command.is_empty() { command.push(std.sys.Env.var("SHELL") ?? "/bin/sh") }
+    try {
+        let tty = std.sys.Fs.open("/dev/tty", .ReadWrite) catch {
+            _ => fail Fault { msg: "record needs a terminal; use --take to record a script without one" }
+        }
+        defer { let _ = try std.sys.Fs.close(move tty) }
+        let size = std.sys.Tty.winsize(tty)?
+        let options = pty.SpawnOptions.new(pty.WinSize.new(size.rows, size.cols))
+        options.env = .Overlay([(NESTED_VAR, "1")])
+        let child = pty.Pty.spawn(command[0], command.view_of()[1..], options)?
+        errdefer { let _ = child.kill_and_close() }
+        let file = create_recording(o.path)?
+        defer { let _ = try std.sys.Fs.close(move file) }
+        let take = Capture.new(size.cols.to_u64(), size.rows.to_u64(), o.title)
+        // Opened after the spawn, so the child never inherits our signal handling.
+        let signals = std.sys.Signals.open([.Term, .Hup, .Int])?
+        defer { let _ = try signals.close() }
+        let saved = std.sys.Tty.raw_mode(tty)?
+        let ended = try relay(mut child, tty, file, signals, mut take, size)
+        std.sys.Tty.restore(tty, saved)?
+        ended?
+        take.finish()
+        take.flush(file)?
+        child.close()
+    } catch {
+        Fault { msg } => fail Fault { msg }
+        e => fail Fault { msg: "recording failed: $e" }
+    }
+}

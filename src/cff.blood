@@ -1,0 +1,330 @@
+/// PostScript (CFF) outlines, which most .otf fonts and nearly every CJK font use. This reads
+/// what drawing needs: the outline programs and their subroutines, without the hints.
+namespace reelterm
+
+/// Offsets into a font's bytes. Each `*_index` is where an INDEX structure starts, 0 when absent.
+pub struct Cff {
+    chars: u64
+    globals: u64
+    /// The font dictionary each glyph uses, for fonts split into several.
+    select: u64
+    /// Local subroutines, one per font dictionary.
+    locals: Vec<u64>
+}
+
+/// Font units to pixels, as `Place` has it.
+@derive(Copy)
+priv struct Pen { x: f32, y: f32, start_x: f32, start_y: f32, scale: f32, slant: f32, dx: f32, dy: f32 }
+
+priv fn number_at(d: [u8], at: u64, size: u64) -> u64 {
+    let v: u64 = 0
+    for i in 0..size { v = (v << 8) | (if at + i < d.len() { d[at + i].to_u64() } else { 0 }) }
+    v
+}
+
+priv fn index_count(d: [u8], index: u64) -> u64 { if index == 0 { 0 } else { number_at(d, index, 2) } }
+
+/// Item `i` of an INDEX, as `(start, end)`. Empty past its end.
+priv fn index_item(d: [u8], index: u64, i: u64) -> (u64, u64) {
+    let count = index_count(d, index)
+    if i >= count { return (0, 0) }
+    let size = number_at(d, index + 2, 1)
+    let base = index + 2 + (count + 1) * size
+    let from = base + number_at(d, index + 3 + i * size, size)
+    let to = base + number_at(d, index + 3 + (i + 1) * size, size)
+    if from > to || to > d.len() { return (0, 0) }
+    (from, to)
+}
+
+priv fn index_end(d: [u8], index: u64) -> u64 {
+    let count = index_count(d, index)
+    if count == 0 { return index + 2 }
+    let size = number_at(d, index + 2, 1)
+    index + 2 + (count + 1) * size + number_at(d, index + 3 + count * size, size)
+}
+
+/// The last two operands of operator `want` in a DICT; `12 x` operators are spelled `1200 + x`.
+priv fn dict_value(d: [u8], from: u64, to: u64, want: u64) -> Option<(u64, u64)> {
+    let last: (u64, u64) = (0, 0)
+    let at = from
+    while at < to && at < d.len() {
+        let b = d[at].to_u64()
+        at += 1
+        if b <= 21 {
+            let op = b
+            if b == 12 {
+                op = 1200 + number_at(d, at, 1)
+                at += 1
+            }
+            if op == want { return .Some(last) }
+            last = (0, 0)
+            continue
+        }
+        let v: u64 = 0
+        if b == 28 {
+            v = number_at(d, at, 2)
+            at += 2
+        } else if b == 29 {
+            v = number_at(d, at, 4)
+            at += 4
+        } else if b == 30 {
+            // A decimal: none of the values read here are, so only its end matters.
+            while at < d.len() && d[at] & 15 != 15 { at += 1 }
+            at += 1
+        } else if b >= 32 && b <= 246 {
+            v = b.saturating_sub(139)
+        } else if b >= 247 && b <= 250 {
+            v = (b - 247) * 256 + number_at(d, at, 1) + 108
+            at += 1
+        } else {
+            at += 1
+        }
+        last = (last.1, v)
+    }
+    .None
+}
+
+/// Where the local subroutines of the DICT at `from..to` are.
+priv fn local_subrs(d: [u8], cff: u64, from: u64, to: u64) -> u64 {
+    let (size, offset) = dict_value(d, from, to, 18) ?? return 0
+    let start = cff + offset
+    let (_, subrs) = dict_value(d, start, start + size, 19) ?? return 0
+    start + subrs
+}
+
+pub fn Cff.parse(d: [u8], cff: u64) -> Option<Cff> {
+    let tops = index_end(d, cff + number_at(d, cff + 2, 1))
+    let (from, to) = index_item(d, tops, 0)
+    if from == to { return .None }
+    let strings = index_end(d, tops)
+    let (_, chars) = dict_value(d, from, to, 17) ?? return .None
+    let out = Cff { chars: cff + chars, globals: index_end(d, strings), select: 0, locals: [] }
+    let fonts = dict_value(d, from, to, 1236)
+    if fonts is .Some((_, array)) {
+        for i in 0..index_count(d, cff + array) {
+            let (a, b) = index_item(d, cff + array, i)
+            out.locals.push(local_subrs(d, cff, a, b))
+        }
+        if dict_value(d, from, to, 1237) is .Some((_, select)) { out.select = cff + select }
+    } else {
+        out.locals.push(local_subrs(d, cff, from, to))
+    }
+    .Some(move out)
+}
+
+/// The local subroutines glyph `glyph` may call.
+priv fn Cff.subrs_of(c: Cff, d: [u8], glyph: u64) -> u64 {
+    let font: u64 = 0
+    if c.select != 0 {
+        if number_at(d, c.select, 1) == 0 { font = number_at(d, c.select + 1 + glyph, 1) } else {
+            for i in 0..number_at(d, c.select + 1, 2) {
+                let at = c.select + 3 + i * 3
+                if number_at(d, at, 2) > glyph { break }
+                font = number_at(d, at + 2, 1)
+            }
+        }
+    }
+    if font < c.locals.len() { c.locals[font] } else { 0 }
+}
+
+priv fn Pen.at(p: Pen) -> (f32, f32) { (p.dx + (p.x + p.y * p.slant) * p.scale, p.dy - p.y * p.scale) }
+
+/// Closes the contour. The pen stays where it was: the next move is relative to the last point drawn.
+priv fn Pen.close(p: Pen, mut o: Outline) {
+    let end = p
+    end.line(mut o, p.start_x - p.x, p.start_y - p.y)
+}
+
+priv fn Pen.move_by(mut p: Pen, mut o: Outline, dx: f32, dy: f32) {
+    p.close(mut o)
+    p.x += dx
+    p.y += dy
+    p.start_x = p.x
+    p.start_y = p.y
+}
+
+priv fn Pen.line(mut p: Pen, mut o: Outline, dx: f32, dy: f32) {
+    let a = p.at()
+    p.x += dx
+    p.y += dy
+    let b = p.at()
+    o.line(a.0, a.1, b.0, b.1)
+}
+
+/// A curve by its three steps, each relative to the last.
+priv fn Pen.curve(mut p: Pen, mut o: Outline, ax: f32, ay: f32, bx: f32, by: f32, cx: f32, cy: f32) {
+    let from = p.at()
+    p.x += ax
+    p.y += ay
+    let a = p.at()
+    p.x += bx
+    p.y += by
+    let b = p.at()
+    p.x += cx
+    p.y += cy
+    o.cubic(from, a, b, p.at())
+}
+
+/// One outline program being run.
+priv struct Run { stack: Vec<f32>, stems: u64, begun: bool, done: bool, locals: u64 }
+
+/// Forgets a leading width operand: the one extra value the first operator of a glyph may carry.
+priv fn Run.begin(mut r: Run, expected: u64) {
+    if !r.begun && r.stack.len() > expected { let _ = r.stack.try_remove(0) }
+    r.begun = true
+}
+
+priv fn Run.stem(mut r: Run) {
+    if !r.begun && r.stack.len() % 2 == 1 { let _ = r.stack.try_remove(0) }
+    r.begun = true
+    r.stems += r.stack.len() / 2
+    r.stack.clear()
+}
+
+priv fn Cff.run(c: Cff, d: [u8], from: u64, to: u64, mut r: Run, mut p: Pen, mut o: Outline, depth: u64) {
+    let at = from
+    while at < to && !r.done {
+        let b = d[at].to_u64()
+        at += 1
+        if b >= 32 || b == 28 {
+            let v: f32 = 0.0
+            if b == 28 {
+                v = number_at(d, at, 2).to_i16().to_f32()
+                at += 2
+            } else if b <= 246 {
+                v = b.to_f32() - 139.0
+            } else if b <= 250 {
+                v = ((b - 247) * 256 + number_at(d, at, 1) + 108).to_f32()
+                at += 1
+            } else if b <= 254 {
+                v = 0.0 - ((b - 251) * 256 + number_at(d, at, 1) + 108).to_f32()
+                at += 1
+            } else {
+                v = number_at(d, at, 4).to_i32().to_f32() / 65536.0
+                at += 4
+            }
+            if r.stack.len() < 512 { r.stack.push(v) }
+            continue
+        }
+        if b == 10 || b == 29 {
+            let index = if b == 10 { r.locals } else { c.globals }
+            let count = index_count(d, index)
+            let bias: f32 = if count < 1240 { 107.0 } else if count < 33900 { 1131.0 } else { 32768.0 }
+            let which = r.stack.try_pop() ?? 0.0
+            let (a, z) = index_item(d, index, std.f32.max(which + bias, 0.0).to_u64())
+            if depth < 10 { c.run(d, a, z, mut r, mut p, mut o, depth + 1) }
+            continue
+        }
+        if b == 11 { return }
+        match b {
+            1 | 3 | 18 | 23 => { r.stem(); continue }
+            19 | 20 => {
+                r.stem()
+                at += (r.stems + 7) / 8
+                continue
+            }
+            21 => r.begin(2)
+            4 | 22 => r.begin(1)
+            14 => {
+                p.close(mut o)
+                r.done = true
+                return
+            }
+            _ => {}
+        }
+        let s = r.stack.clone()
+        r.stack.clear()
+        let n = s.len()
+        let i: u64 = 0
+        match b {
+            21 => if n >= 2 { p.move_by(mut o, s[0], s[1]) }
+            22 => if n >= 1 { p.move_by(mut o, s[0], 0.0) }
+            4 => if n >= 1 { p.move_by(mut o, 0.0, s[0]) }
+            5 => while i + 2 <= n {
+                p.line(mut o, s[i], s[i + 1])
+                i += 2
+            }
+            6 | 7 => while i < n {
+                if (b == 6) == (i % 2 == 0) { p.line(mut o, s[i], 0.0) } else { p.line(mut o, 0.0, s[i]) }
+                i += 1
+            }
+            8 | 24 => {
+                while i + 6 <= n {
+                    p.curve(mut o, s[i], s[i + 1], s[i + 2], s[i + 3], s[i + 4], s[i + 5])
+                    i += 6
+                }
+                if i + 2 <= n { p.line(mut o, s[i], s[i + 1]) }
+            }
+            25 => {
+                while i + 8 <= n {
+                    p.line(mut o, s[i], s[i + 1])
+                    i += 2
+                }
+                if i + 6 <= n { p.curve(mut o, s[i], s[i + 1], s[i + 2], s[i + 3], s[i + 4], s[i + 5]) }
+            }
+            26 | 27 => {
+                let extra: f32 = 0.0
+                if n % 4 == 1 {
+                    extra = s[0]
+                    i = 1
+                }
+                while i + 4 <= n {
+                    if b == 26 { p.curve(mut o, extra, s[i], s[i + 1], s[i + 2], 0.0, s[i + 3]) } else {
+                        p.curve(mut o, s[i], extra, s[i + 1], s[i + 2], s[i + 3], 0.0)
+                    }
+                    extra = 0.0
+                    i += 4
+                }
+            }
+            30 | 31 => {
+                let level = b == 31
+                while i + 4 <= n {
+                    let last = if n - i == 5 { s[i + 4] } else { 0.0 }
+                    if level { p.curve(mut o, s[i], 0.0, s[i + 1], s[i + 2], last, s[i + 3]) } else {
+                        p.curve(mut o, 0.0, s[i], s[i + 1], s[i + 2], s[i + 3], last)
+                    }
+                    level = !level
+                    i += 4
+                }
+            }
+            12 => {
+                let op = number_at(d, at, 1)
+                at += 1
+                flex(op, s, mut p, mut o)
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The four ways to write two curves that make a shallow bump.
+priv fn flex(op: u64, s: [f32], mut p: Pen, mut o: Outline) {
+    if op == 35 && s.len() >= 12 {
+        p.curve(mut o, s[0], s[1], s[2], s[3], s[4], s[5])
+        p.curve(mut o, s[6], s[7], s[8], s[9], s[10], s[11])
+    }
+    if op == 34 && s.len() >= 7 {
+        p.curve(mut o, s[0], 0.0, s[1], s[2], s[3], 0.0)
+        p.curve(mut o, s[4], 0.0, s[5], 0.0 - s[2], s[6], 0.0)
+    }
+    if op == 36 && s.len() >= 9 {
+        p.curve(mut o, s[0], s[1], s[2], s[3], s[4], 0.0)
+        p.curve(mut o, s[5], 0.0, s[6], s[7], s[8], 0.0 - (s[1] + s[3] + s[7]))
+    }
+    if op == 37 && s.len() >= 11 {
+        let dx = s[0] + s[2] + s[4] + s[6] + s[8]
+        let dy = s[1] + s[3] + s[5] + s[7] + s[9]
+        p.curve(mut o, s[0], s[1], s[2], s[3], s[4], s[5])
+        if dx.abs() > dy.abs() { p.curve(mut o, s[6], s[7], s[8], s[9], s[10], 0.0 - dy) } else {
+            p.curve(mut o, s[6], s[7], s[8], s[9], 0.0 - dx, s[10])
+        }
+    }
+}
+
+/// Adds the outline of `glyph`, placed at `place`.
+pub fn Cff.outline(c: Cff, d: [u8], glyph: u64, place: Place, mut o: Outline) {
+    let (from, to) = index_item(d, c.chars, glyph)
+    let pen = Pen { x: 0.0, y: 0.0, start_x: 0.0, start_y: 0.0, scale: place.scale, slant: place.shear, dx: place.dx, dy: place.dy }
+    let run = Run { stack: [], stems: 0, begun: false, done: false, locals: c.subrs_of(d, glyph) }
+    c.run(d, from, to, mut run, mut pen, mut o, 0)
+}

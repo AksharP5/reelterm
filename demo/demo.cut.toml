@@ -1,0 +1,15 @@
+# How the README's video is filmed: one recording, three looks.
+title = "tide"
+theme = "ember"
+font = "jetbrains"
+sound = true
+
+[[look]]
+at = "fixed"
+theme = "paper"
+font = "plex"
+
+[[look]]
+at = "done"
+theme = "midnight"
+font = "jetbrains"

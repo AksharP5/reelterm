@@ -1,0 +1,132 @@
+/// Every glyph a render needs, rasterized once at the size it is painted.
+namespace reelterm
+
+/// A typeface: its fonts, and the fallbacks that cover what it lacks.
+pub struct Face {
+    pub regular: Font
+    pub bold: Option<Font> = .None
+    pub fallbacks: Vec<Font> = []
+}
+
+@derive(Copy)
+priv struct Slot { left: i64, top: i64, w: u64, h: u64, at: u64 }
+
+pub struct Atlas {
+    pub cell_w: u64
+    pub cell_h: u64
+    pub baseline: f32
+    priv scale: f32
+    priv slots: Vec<Slot>
+    priv cover: Vec<u8>
+    priv index: Map<u64, u32>
+}
+
+/// Space between lines, as a multiple of the font's own height.
+priv const LEADING: f32 = 1.06
+/// Slant and stroke for faces that ship no italic or bold.
+priv const SLANT: f32 = 0.2
+priv const STROKE: f32 = 0.032
+
+/// Cell width and height as a fraction of the font size.
+pub fn Face.cell_shape(f: Face) -> (f32, f32) {
+    let r = f.regular
+    let w = r.advance(r.glyph('M')) / r.units
+    (if w > 0.0 { w } else { 0.6 }, (r.ascent + r.descent) / r.units * LEADING)
+}
+
+/// An atlas whose cells are exactly `cell_w` pixels wide, so columns never drift.
+pub fn Atlas.new(face: Face, cell_w: u64) -> Atlas {
+    let (aw, ah) = face.cell_shape()
+    let size = cell_w.to_f32() / aw
+    let r = face.regular
+    let cell_h = (size * ah + 0.5).to_u64()
+    let text_h = (r.ascent + r.descent) / r.units * size
+    Atlas {
+        cell_w
+        cell_h
+        baseline: ((cell_h.to_f32() - text_h) / 2.0 + r.ascent / r.units * size + 0.5).floor()
+        scale: size
+        slots: [Slot { left: 0, top: 0, w: 0, h: 0, at: 0 }]
+        cover: []
+        index: Map.new()
+    }
+}
+
+/// Whether some font in the face has `cp`, or Reelterm draws it itself.
+pub fn Face.covers(f: Face, cp: u32) -> bool {
+    if cp < 0x20 || drawn(cp, 8, 16) is .Some(_) || f.regular.glyph(cp) != 0 { return true }
+    for g in f.fallbacks { if g.glyph(cp) != 0 { return true } }
+    false
+}
+
+/// The slot holding `cp` in this style, rasterizing it on first use. Slot 0 is blank.
+pub fn Atlas.slot(mut a: Atlas, face: Face, cp: u32, bold: bool, italic: bool, cells: u64) -> u32 {
+    if cp <= 0x20 { return 0 }
+    let key = cp.to_u64() | (if bold { 1u64 << 32 } else { 0 }) | (if italic { 1u64 << 33 } else { 0 }) | (cells << 34)
+    if a.index.lookup(key) is .Some(i) { return i }
+    let bitmap = if drawn(cp, a.cell_w * cells, a.cell_h) is .Some(b) { b } else { a.raster(face, cp, bold, italic, cells) }
+    let id: u32 = if bitmap.w == 0 { 0 } else {
+        a.slots.push(Slot { left: bitmap.left, top: bitmap.top, w: bitmap.w, h: bitmap.h, at: a.cover.len() })
+        a.cover.append_copy(bitmap.cover)
+        (a.slots.len() - 1).to_u32()
+    }
+    a.index.insert(key, id)
+    id
+}
+
+priv fn Atlas.raster(a: Atlas, face: Face, cp: u32, bold: bool, italic: bool, cells: u64) -> Bitmap {
+    let shear = if italic { SLANT } else { 0.0 }
+    let stroke = if bold { STROKE * a.scale } else { 0.0 }
+    if bold && face.bold is .Some(b) {
+        let g = b.glyph(cp)
+        if g != 0 { return b.draw(g, Place { scale: a.scale / b.units, dy: a.baseline, shear }) }
+    }
+    let g = face.regular.glyph(cp)
+    if g != 0 { return face.regular.draw(g, Place { scale: a.scale / face.regular.units, dy: a.baseline, shear, embolden: stroke }) }
+    // A fallback has its own proportions: shrink it to the cell if it is too wide, and center it.
+    let room = (a.cell_w * cells).to_f32()
+    for f in face.fallbacks {
+        let k = f.glyph(cp)
+        if k == 0 { continue }
+        let scale = a.scale / f.units
+        let width = f.advance(k) * scale
+        if width > room { scale = scale * room / width }
+        let dx = (room - f.advance(k) * scale) / 2.0
+        return f.draw(k, Place { scale, dx, dy: a.baseline, shear, embolden: stroke })
+    }
+    face.regular.draw(0, Place { scale: a.scale / face.regular.units, dy: a.baseline })
+}
+
+/// Blends slot `id` in one plane of a text row: `row` is that row's scanlines, `stride` apart.
+/// Glyphs may lean into the next cell, but never leave their row.
+@overflow(wrap)
+pub fn Atlas.blend(a: Atlas, id: u32, mut row: [u8], stride: u64, x: u64, value: u8) {
+    let s = a.slots[id]
+    let height = row.len() / stride
+    let fg = value.to_i32()
+    let x0 = x.to_i64() + s.left
+    let skip: u64 = if x0 < 0 { (0 - x0).to_u64() } else { 0 }
+    let from = (x0 + skip.to_i64()).to_u64()
+    if skip >= s.w || from >= stride { return }
+    let width = std.num.min(s.w - skip, stride - from)
+    for j in 0..s.h {
+        let y = s.top + j.to_i64()
+        if y < 0 { continue }
+        if y.to_u64() >= height { break }
+        let to = y.to_u64() * stride + from
+        let at = s.at + j * s.w + skip
+        blend_line(mut row[to..to + width], a.cover.view_of()[at..at + width], fg)
+    }
+}
+
+@inline
+@overflow(wrap)
+priv fn blend_line(mut line: [u8], cover: [u8], fg: i32) {
+    let n = std.num.min(line.len(), cover.len())
+    for i in 0..n {
+        let d = line[i].to_i32()
+        // Rounded division by 255 without dividing.
+        let v = (fg - d) * cover[i].to_i32() + 128
+        line[i] = (d + ((v + (v >> 8)) >> 8)).to_u8()
+    }
+}

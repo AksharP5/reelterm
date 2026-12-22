@@ -1,0 +1,424 @@
+/// The stage: one large picture of the backdrop, the window and the terminal in it, painted at
+/// the closest zoom the camera will use. The camera only ever samples it down, so text stays
+/// sharp in close-up and gets supersampled when wide.
+namespace reelterm
+
+@derive(Copy, Eq)
+priv struct Paint {
+    glyph: u32
+    wide: bool
+    masked: bool
+    underline: vt.Underline
+    strike: bool
+    /// A bar or underscore cursor sits on this cell; a block cursor is just inverted colors.
+    cursor: Option<vt.CursorShape>
+    fg: Ink
+    bg: Ink
+    line: Ink
+}
+
+/// How a recording is dressed: what the audience sees that the recording does not decide.
+pub struct Look {
+    pub theme: Theme
+    pub face: Face
+    pub title: str = ""
+}
+
+pub struct Stage {
+    pub space: Space
+    pub width: u64
+    pub height: u64
+    /// How many stage pixels one film pixel covers in the widest shot.
+    pub zoom: f32
+    /// Three planes of `width * height`, one after another.
+    pub planes: Vec<u8>
+    pub atlas: Atlas
+    pub cols: u64
+    pub rows: u64
+    /// Top left of the grid, in stage pixels.
+    pub grid_x: u64
+    pub grid_y: u64
+    priv look: Look
+    priv palette: vt.Palette
+    priv cells: Vec<Paint>
+    priv keys: Vec<vt.RowKey>
+    priv stale: Vec<bool>
+    priv cursor: vt.Cursor
+    /// The scanlines changed since the camera last looked, as `[from, to)`.
+    pub changed: (u64, u64)
+}
+
+/// The window fills at most this share of the frame.
+priv const FILL_W: f32 = 0.9
+priv const FILL_H: f32 = 0.86
+/// Window padding and corner radius, in font sizes.
+priv const PAD: f32 = 1.15
+priv const RADIUS: f32 = 0.72
+
+/// The grid's cell width in frame pixels when `cols` by `rows` cells fit the frame.
+priv fn fit_cell(face: Face, frame_w: f32, frame_h: f32, cols: u64, rows: u64) -> f32 {
+    let (aw, ah) = face.cell_shape()
+    let by_w = frame_w * FILL_W / (cols.to_f32() * aw + PAD * 2.0)
+    let by_h = frame_h * FILL_H / (rows.to_f32() * ah + PAD * 2.0)
+    std.f32.min(by_w, by_h) * aw
+}
+
+/// A stage for a `frame_w` by `frame_h` film whose camera goes no closer than `zoom`, sized so
+/// the largest grid the recording uses still fits.
+pub fn Stage.new(move look: Look, space: Space, frame_w: u64, frame_h: u64, zoom: f32, cols: u64, rows: u64) -> Stage needs { std.tasks.Tasks } {
+    let width = (frame_w.to_f32() * zoom + 0.5).to_u64()
+    let height = (frame_h.to_f32() * zoom + 0.5).to_u64()
+    let cell = std.num.max((fit_cell(look.face, width.to_f32(), height.to_f32(), cols, rows)).to_u64(), 2)
+    let theme = look.theme
+    let palette = vt.Palette.default_dark()
+    for i in 0..16u64 {
+        let c = theme.palette[i]
+        palette.base_ansi[i] = vt.Rgb.new(c.r, c.g, c.b)
+    }
+    palette.base_fg = vt.Rgb.new(theme.foreground.r, theme.foreground.g, theme.foreground.b)
+    palette.base_bg = vt.Rgb.new(theme.background.r, theme.background.g, theme.background.b)
+    Stage {
+        space
+        width
+        height
+        zoom
+        planes: std.Vec.zeroed_u8(width * height * 3)
+        atlas: Atlas.new(look.face, cell)
+        cols: 0
+        rows: 0
+        grid_x: 0
+        grid_y: 0
+        palette
+        look: move look
+        cells: []
+        keys: []
+        stale: []
+        cursor: vt.Cursor.default()
+        changed: (0, height)
+    }
+}
+
+priv fn Stage.ink(s: Stage, c: Rgb) -> Ink { c.ink(s.space) }
+
+/// Centers a window for a grid of this size in the scene. Answers the window's corner and size.
+pub fn Stage.place(mut s: Stage, cols: u64, rows: u64) -> (u64, u64, u64, u64) {
+    let size = s.atlas.cell_w.to_f32() / s.look.face.cell_shape().0
+    let pad = (size * PAD + 0.5).to_u64()
+    let titled: u64 = if s.look.title.is_empty() { 0 } else { s.atlas.cell_h }
+    let win_w = cols * s.atlas.cell_w + pad * 2
+    let win_h = rows * s.atlas.cell_h + pad * 2 + titled
+    let win_x = s.width.saturating_sub(win_w) / 2
+    let win_y = s.height.saturating_sub(win_h) / 2
+    s.grid_x = win_x + pad
+    s.grid_y = win_y + pad + titled
+    (win_x, win_y, win_w, win_h)
+}
+
+/// Draws the backdrop, the window and its shadow for a grid of this size, and forgets every cell.
+priv fn Stage.dress(mut s: Stage, cols: u64, rows: u64) needs { std.tasks.Tasks } {
+    s.cols = cols
+    s.rows = rows
+    let (win_x, win_y, win_w, win_h) = s.place(cols, rows)
+    let size = s.atlas.cell_w.to_f32() / s.look.face.cell_shape().0
+    s.cells = Vec.filled(cols * rows, s.blank())
+    s.keys = Vec.filled(rows, vt.RowKey.new(vt.RowId.new(0), vt.RowGen.new(0)))
+    s.stale = Vec.filled(rows, true)
+    s.changed = (0, s.height)
+
+    let theme = s.look.theme
+    let from = theme.backdrop.0
+    let to = theme.backdrop.1
+    // Light windows cast softer shadows than dark ones need.
+    let light = theme.background.r.to_u64() + theme.background.g.to_u64() + theme.background.b.to_u64() > 382
+    let shade: f32 = if light { 0.28 } else { 0.55 }
+    let blur = size * 1.6
+    let shadow_x = shadow_profile(s.width, win_x, win_w, blur)
+    let shadow_y = shadow_profile(s.height, win_y + (size * 0.7).to_u64(), win_h, blur)
+    let body = theme.background
+    let edge = theme.background.mix(theme.foreground, 0.16)
+    let radius = size * RADIUS
+    let rim = std.f32.max(size / 18.0, 1.0)
+    let w = s.width
+    let h = s.height
+    let a = from.ink(s.space)
+    let b = to.ink(s.space)
+    let dark = Rgb { r: 0, g: 0, b: 0 }.ink(s.space)
+    let fill = body.ink(s.space)
+    let line = edge.ink(s.space)
+    std.tasks.par_for_chunks_mut(mut s.planes, w) { index, mut row =>
+        let p = index / h
+        let y = index % h
+        let lo = a.planes[p].to_f32()
+        let hi = b.planes[p].to_f32()
+        let black = dark.planes[p].to_f32()
+        let inside_y = y >= win_y && y < win_y + win_h
+        let dy = corner_distance(y, win_y, win_h, radius)
+        let solid = inside_y && dy <= 0.0 && y >= win_y + rim.ceil().to_u64() && y + rim.ceil().to_u64() < win_y + win_h
+        let x: u64 = 0
+        while x < w {
+            if solid && x == win_x + radius.ceil().to_u64() {
+                let end = win_x + win_w - radius.ceil().to_u64()
+                std.slice.fill(mut row[x..end], fill.planes[p])
+                x = end
+                continue
+            }
+            let t = (x.to_f32() / w.to_f32() + y.to_f32() / h.to_f32()) / 2.0
+            let ground = lo + (hi - lo) * t
+            ground += (black - ground) * shadow_x[x] * shadow_y[y] * shade
+            let v = ground + dither(x, y)
+            if inside_y && x >= win_x && x < win_x + win_w {
+                let dx = corner_distance(x, win_x, win_w, radius)
+                let away = if dx > 0.0 && dy > 0.0 { radius - std.f32.hypot(dx, dy) } else {
+                    std.f32.min(edge_distance(x, win_x, win_w), edge_distance(y, win_y, win_h))
+                }
+                let cover = std.f32.clamp(away + 0.5, 0.0, 1.0)
+                let inner = std.f32.clamp(away - rim + 0.5, 0.0, 1.0)
+                let paint = line.planes[p].to_f32() * (1.0 - inner) + fill.planes[p].to_f32() * inner
+                v = v * (1.0 - cover) + (paint + 0.5) * cover
+            }
+            row[x] = v.to_u8()
+            x += 1
+        }
+    }
+    if !s.look.title.is_empty() { s.paint_title(win_y + (s.grid_y - win_y) / 3) }
+}
+
+/// Ordered noise in [0, 1): without it a slow gradient shows its 8-bit steps as bands.
+@inline
+priv fn dither(x: u64, y: u64) -> f32 {
+    let f = 0.06711056 * x.to_f32() + 0.00583715 * y.to_f32()
+    let g = 52.9829189 * (f - f.floor())
+    g - g.floor()
+}
+
+/// How far into a rounded corner's square `at` is, along one axis; zero or less when past it.
+priv fn corner_distance(at: u64, start: u64, len: u64, radius: f32) -> f32 {
+    let c = at.to_f32() + 0.5 - start.to_f32()
+    std.f32.max(radius - c, radius - (len.to_f32() - c))
+}
+
+priv fn edge_distance(at: u64, start: u64, len: u64) -> f32 {
+    let c = at.to_f32() + 0.5 - start.to_f32()
+    std.f32.min(c, len.to_f32() - c)
+}
+
+/// A box blurred by a smooth kernel, along one axis. Two of these multiply into a soft shadow.
+priv fn shadow_profile(n: u64, start: u64, len: u64, blur: f32) -> Vec<f32> {
+    let a = start.to_f32()
+    let b = (start + len).to_f32()
+    [std.f32.smoothstep(a - blur, a + blur, i.to_f32()) * (1.0 - std.f32.smoothstep(b - blur, b + blur, i.to_f32())) for i in 0..n]
+}
+
+priv fn Stage.blank(s: Stage) -> Paint {
+    let fg = s.ink(s.look.theme.foreground)
+    Paint { glyph: 0, wide: false, masked: false, underline: .None, strike: false, cursor: .None, fg, bg: s.ink(s.look.theme.background), line: fg }
+}
+
+/// Centers the title in the window's top margin, dimmed so it never competes with the session.
+priv fn Stage.paint_title(mut s: Stage, top: u64) {
+    let tone = s.ink(s.look.theme.background.mix(s.look.theme.foreground, 0.55))
+    let room = s.cols
+    let line: Vec<u32> = []
+    for c in s.look.title.chars() {
+        let cp: u32 = c
+        if line.len() < room { line.push(cp) }
+    }
+    let x = s.grid_x + (s.cols - line.len()) * s.atlas.cell_w / 2
+    let slots: Vec<u32> = []
+    for c in line { slots.push(s.atlas.slot(s.look.face, c, false, false, 1)) }
+    for p in 0..3u64 {
+        let at = (p * s.height + top) * s.width
+        for i in 0..slots.len() {
+            s.atlas.blend(slots[i], mut s.planes.items.slice_mut(at, at + s.atlas.cell_h * s.width), s.width, x + i * s.atlas.cell_w, tone.planes[p])
+        }
+    }
+}
+
+priv fn Stage.color(s: Stage, c: vt.Color, default: Ink) -> Ink {
+    match c {
+        .Default => default
+        .Indexed(i) => {
+            let v = s.palette.get(.Palette(i))
+            s.ink(Rgb { r: v.r, g: v.g, b: v.b })
+        }
+        .Rgb { r, g, b } => s.ink(Rgb { r, g, b })
+    }
+}
+
+priv fn halfway(a: Ink, b: Ink) -> Ink {
+    let out = a
+    for p in 0..3u64 { out.planes[p] = ((a.planes[p].to_u32() * 3 + b.planes[p].to_u32() * 2) / 5).to_u8() }
+    out
+}
+
+/// What the cell at `row`, `col` looks like in this look.
+priv fn Stage.dress_cell(mut s: Stage, t: vt.Terminal, row: u64, col: u64, masked: bool, base: Paint) -> Paint {
+    let cell = t.cell(row, col)
+    let style = vt.resolve_cell_style(cell, t.style_at(row, col))
+    let p = base
+    p.fg = s.color(style.fg(), base.fg)
+    p.bg = s.color(style.bg(), base.bg)
+    let reversed = style.has_attr(ui.tokens.ATTR_REVERSE) != t.modes().reverse_video
+    if reversed {
+        let fg = p.fg
+        p.fg = p.bg
+        p.bg = fg
+    }
+    if style.has_attr(ui.tokens.ATTR_DIM) { p.fg = halfway(p.fg, p.bg) }
+    p.line = s.color(style.underline_color(), p.fg)
+    p.underline = style.underline()
+    p.strike = style.has_attr(ui.tokens.ATTR_STRIKE)
+    p.wide = cell.width() is .Wide
+    p.masked = masked
+    if masked || style.has_attr(ui.tokens.ATTR_HIDDEN) || cell.width() is .WideTail { return p }
+    let cp: u32 = match cell.content() {
+        .Scalar(c) => c
+        .Grapheme(_) => first_char(t.grapheme_at(row, col))
+        _ => 0
+    }
+    p.glyph = s.atlas.slot(s.look.face, cp, style.has_attr(ui.tokens.ATTR_BOLD), style.has_attr(ui.tokens.ATTR_ITALIC), if p.wide { 2 } else { 1 })
+    p
+}
+
+priv fn first_char(text: str) -> u32 {
+    for c in text.chars() { return c }
+    0
+}
+
+/// Brings the picture up to date with `t`, repainting only the text rows that differ. `masks` has
+/// one entry per cell, set where a secret must not show; empty means none.
+pub fn Stage.show(mut s: Stage, t: vt.Terminal, masks: [bool]) needs { std.tasks.Tasks } {
+    if t.rows() != s.rows || t.cols() != s.cols { s.dress(t.cols(), t.rows()) }
+    let cursor = t.cursor()
+    cursor.visible = cursor.visible && t.modes().cursor_visible
+    if cursor != s.cursor {
+        if s.cursor.row < s.rows { s.stale[s.cursor.row] = true }
+        if cursor.row < s.rows { s.stale[cursor.row] = true }
+        s.cursor = cursor
+    }
+    let base = s.blank()
+    let first = s.rows
+    let last: u64 = 0
+    for row in 0..s.rows {
+        let key = t.row_key(row)
+        if !s.stale[row] && key == s.keys[row] && masks.is_empty() { continue }
+        s.keys[row] = key
+        let differs = false
+        for col in 0..s.cols {
+            let i = row * s.cols + col
+            let p = s.dress_cell(t, row, col, !masks.is_empty() && masks[i], base)
+            if cursor.visible && row == cursor.row && col == cursor.col {
+                p.cursor = .Some(cursor.shape)
+                if cursor.shape is .Block {
+                    p.fg = base.bg
+                    p.bg = s.ink(s.look.theme.cursor)
+                }
+            }
+            if p != s.cells[i] {
+                s.cells[i] = p
+                differs = true
+            }
+        }
+        // A window just dressed is already the background color, so blank rows need no paint.
+        s.stale[row] = differs
+        if differs {
+            first = std.num.min(first, row)
+            last = row + 1
+        }
+    }
+    if last == 0 { return }
+    s.paint(first, last)
+    for row in first..last { s.stale[row] = false }
+    let from = s.grid_y + first * s.atlas.cell_h
+    let to = s.grid_y + last * s.atlas.cell_h
+    s.changed = if s.changed.0 < s.changed.1 { (std.num.min(s.changed.0, from), std.num.max(s.changed.1, to)) } else { (from, to) }
+}
+
+/// Repaints the stale rows among `first..last`, one task per row and plane.
+priv fn Stage.paint(mut s: Stage, first: u64, last: u64) needs { std.tasks.Tasks } {
+    let stride = s.width
+    let cell_h = s.atlas.cell_h
+    let band = cell_h * stride
+    let cursor_ink = s.ink(s.look.theme.cursor)
+    for p in 0..3u64 {
+        let at = (p * s.height + s.grid_y) * stride
+        let atlas: view Atlas = s.atlas
+        let stale = s.stale.view_of()
+        let cells = s.cells.view_of()
+        let cols = s.cols
+        let x0 = s.grid_x
+        std.tasks.par_for_chunks_mut(mut s.planes.items.slice_mut(at + first * band, at + last * band), band) { i, mut rows =>
+            let row = first + i
+            if stale[row] { paint_row(mut rows, stride, x0, p, atlas, cells[row * cols..(row + 1) * cols], cursor_ink) }
+        }
+    }
+}
+
+priv fn fill_rect(mut rows: [u8], stride: u64, x0: u64, x1: u64, y0: u64, y1: u64, value: u8) {
+    for y in y0..y1 { std.slice.fill(mut rows[y * stride + x0..y * stride + x1], value) }
+}
+
+priv fn paint_row(mut rows: [u8], stride: u64, x0: u64, p: u64, a: Atlas, cells: [Paint], cursor_ink: Ink) {
+    let w = a.cell_w
+    let h = a.cell_h
+    // Backgrounds first and as whole runs, so a glyph may overhang the cell after it.
+    let c: u64 = 0
+    while c < cells.len() {
+        let end = c + 1
+        while end < cells.len() && cells[end].bg.planes[p] == cells[c].bg.planes[p] { end += 1 }
+        fill_rect(mut rows, stride, x0 + c * w, x0 + end * w, 0, h, cells[c].bg.planes[p])
+        c = end
+    }
+    let thin = std.num.max((w + 4) / 9, 1)
+    let base = a.baseline.to_u64()
+    for i in 0..cells.len() {
+        let q: Paint = cells[i]
+        let x = x0 + i * w
+        if q.masked {
+            fill_rect(mut rows, stride, x, x + w, h / 6, h - h / 6, halfway(q.bg, q.fg).planes[p])
+            continue
+        }
+        if q.glyph != 0 { a.blend(q.glyph, mut rows, stride, x, q.fg.planes[p]) }
+        if !(q.underline is .None) { paint_underline(mut rows, stride, x, w, h, base, thin, q.underline, q.line.planes[p]) }
+        if q.strike {
+            let y = base - std.num.min(base, h / 4)
+            fill_rect(mut rows, stride, x, x + w, y, y + thin, q.fg.planes[p])
+        }
+        if q.cursor is .Some(shape) {
+            match shape {
+                .Bar => fill_rect(mut rows, stride, x, x + thin * 2, 0, h, cursor_ink.planes[p])
+                .Underline => fill_rect(mut rows, stride, x, x + w, h - thin * 2, h, cursor_ink.planes[p])
+                _ => {}
+            }
+        }
+    }
+}
+
+priv fn paint_underline(mut rows: [u8], stride: u64, x: u64, w: u64, h: u64, base: u64, thin: u64, kind: vt.Underline, value: u8) {
+    let y = std.num.min(base + thin * 2, h - thin)
+    match kind {
+        .Double => {
+            fill_rect(mut rows, stride, x, x + w, y.saturating_sub(thin), y, value)
+            fill_rect(mut rows, stride, x, x + w, std.num.min(y + thin, h - thin), std.num.min(y + thin * 2, h), value)
+        }
+        .Curly => {
+            // One wave per cell, so neighbors always join.
+            let swing = std.num.max(w / 7, 1)
+            for i in 0..w {
+                let phase = (i.to_f32() + 0.5) / w.to_f32() * std.f32.TAU
+                let at = y.to_f32() + phase.sin() * swing.to_f32()
+                let top = std.num.min(at.to_u64(), h - thin)
+                fill_rect(mut rows, stride, x + i, x + i + 1, top, top + thin, value)
+            }
+        }
+        .Dotted | .Dashed => {
+            let step = if kind is .Dotted { thin * 2 } else { std.num.max(w / 2, 2) }
+            let i: u64 = 0
+            while i < w {
+                fill_rect(mut rows, stride, x + i, x + std.num.min(i + step / 2 + step % 2, w), y, y + thin, value)
+                i += step
+            }
+        }
+        _ => fill_rect(mut rows, stride, x, x + w, y, y + thin, value)
+    }
+}

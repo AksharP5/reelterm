@@ -1,0 +1,4 @@
+.blood/
+/reelterm
+*.y4m
+__pycache__/

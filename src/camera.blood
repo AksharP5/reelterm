@@ -1,0 +1,88 @@
+/// Camera direction: decides where to look and when, so that a move always has a reason. It
+/// closes in on typing, pulls back before output needs the room, and otherwise holds still.
+namespace reelterm
+
+/// What the camera frames from `at` on: an area of the grid, or the whole scene.
+@derive(Copy)
+pub struct Shot { pub at: u64, pub area: Option<Area>, pub zoom: f32 }
+
+/// How long before something happens the camera is already moving there.
+priv const LEAD: u64 = 450 * MILLI
+/// A move frames everything coming up within this long, so that the next beat needs no other.
+priv const AHEAD: u64 = 2200 * MILLI
+/// The shortest hold before the camera may close in further.
+priv const HOLD: u64 = 1100 * MILLI
+priv const STEP: u64 = 50 * MILLI
+
+/// Everything that happens in `[from, to)`; `first` skips beats already behind.
+priv fn activity(beats: [Beat], first: u64, from: u64, to: u64) -> Option<Area> {
+    let out: Option<Area> = .None
+    for i in first..beats.len() {
+        if beats[i].at >= to { break }
+        if beats[i].at < from { continue }
+        out = if out is .Some(a) { .Some(a.join(beats[i].area)) } else { .Some(beats[i].area) }
+    }
+    out
+}
+
+/// Plans the shots for `beats` on stage `s`, ending wide at `finish`.
+pub fn direct(beats: [Beat], s: Stage, finish: u64) -> Vec<Shot> {
+    let shots: Vec<Shot> = [Shot { at: 0, area: .None, zoom: 1.0 }]
+    let first: u64 = 0
+    let now: u64 = 0
+    while now + LEAD < finish {
+        let from = now.saturating_sub(STEP)
+        while first < beats.len() && beats[first].at < from { first += 1 }
+        let held = shots[shots.len() - 1]
+        if activity(beats, first, from, now + LEAD) is .Some(need) {
+            let coming = activity(beats, first, from, now + AHEAD) ?? need
+            let zoom = s.closest(coming)
+            let lost = !s.sees(held, need)
+            if lost || (zoom > held.zoom * 1.2 && now >= held.at + HOLD) {
+                shots.push(Shot { at: now, area: if zoom == 1.0 { .None } else { .Some(coming) }, zoom })
+            }
+        }
+        now += STEP
+    }
+    if shots[shots.len() - 1].zoom > 1.0 { shots.push(Shot { at: finish, area: .None, zoom: 1.0 }) }
+    shots
+}
+
+/// The closest the camera can be and still hold all of `area` with room around it.
+pub fn Stage.closest(s: Stage, area: Area) -> f32 {
+    let w = ((area.right - area.left + 4) * s.atlas.cell_w).to_f32()
+    let h = ((area.bottom - area.top + 3) * s.atlas.cell_h).to_f32()
+    let zoom = s.zoom * std.f32.min(s.width.to_f32() / s.zoom / w, s.height.to_f32() / s.zoom / h)
+    // A nudge closer reads as a mistake, so it is a real move or none.
+    if zoom < 1.18 { 1.0 } else { std.f32.min(zoom, s.zoom) }
+}
+
+/// The view a shot gives of this stage: centered on its area, and never past the scene's edge.
+pub fn Stage.frame(s: Stage, shot: Shot) -> View {
+    let .Some(a) = shot.area else { return View { x: 0.0, y: 0.0, ratio: s.zoom } }
+    let zoom = std.f32.clamp(shot.zoom, 1.0, s.zoom)
+    let seen_w = s.width.to_f32() / zoom
+    let seen_h = s.height.to_f32() / zoom
+    let left = (s.grid_x + a.left * s.atlas.cell_w).to_f32()
+    let right = (s.grid_x + a.right * s.atlas.cell_w).to_f32()
+    let top = (s.grid_y + a.top * s.atlas.cell_h).to_f32()
+    let bottom = (s.grid_y + a.bottom * s.atlas.cell_h).to_f32()
+    // Whole pixels, so that a shot at the closest zoom is an exact copy.
+    View {
+        x: std.f32.clamp((left + right - seen_w) / 2.0, 0.0, s.width.to_f32() - seen_w).floor()
+        y: std.f32.clamp((top + bottom - seen_h) / 2.0, 0.0, s.height.to_f32() - seen_h).floor()
+        ratio: s.zoom / zoom
+    }
+}
+
+priv fn Stage.sees(s: Stage, shot: Shot, a: Area) -> bool {
+    if shot.area is .None { return true }
+    let v = s.frame(shot)
+    let left = (s.grid_x + a.left * s.atlas.cell_w).to_f32()
+    let right = (s.grid_x + a.right * s.atlas.cell_w).to_f32()
+    let top = (s.grid_y + a.top * s.atlas.cell_h).to_f32()
+    let bottom = (s.grid_y + a.bottom * s.atlas.cell_h).to_f32()
+    let seen_w = s.width.to_f32() / s.zoom * v.ratio
+    let seen_h = s.height.to_f32() / s.zoom * v.ratio
+    left >= v.x && right <= v.x + seen_w && top >= v.y && bottom <= v.y + seen_h
+}

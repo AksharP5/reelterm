@@ -1,0 +1,150 @@
+#!/usr/bin/env python3
+"""Records real sessions through a real pseudo-terminal and checks what a person would notice:
+the terminal comes back as it was, everything they do gets through, and secrets stay out.
+
+    tests/sessions.py path/to/reelterm
+"""
+import fcntl, hashlib, json, os, pty, select, signal, struct, sys, tempfile, termios, time
+
+REELTERM = os.path.abspath(sys.argv[1])
+os.chdir(tempfile.mkdtemp())
+
+
+def resize(fd, rows, cols):
+    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+
+
+class Terminal:
+    """A terminal with a program in it."""
+
+    def __init__(self, *argv, rows=24, cols=80, env={}):
+        self.master, self.slave = pty.openpty()
+        resize(self.slave, rows, cols)
+        self.before = termios.tcgetattr(self.slave)
+        self.seen = b""
+        self.pid = os.fork()
+        if self.pid == 0:
+            os.setsid()
+            fcntl.ioctl(self.slave, termios.TIOCSCTTY, 0)
+            for fd in range(3):
+                os.dup2(self.slave, fd)
+            os.closerange(3, 64)
+            os.environ.update({"SHELL": "/bin/bash", "PS1": "$ ", **env})
+            os.execvp(argv[0], argv)
+
+    def wait_for(self, text, timeout=10):
+        start, end = len(self.seen), time.time() + timeout
+        while text.encode() not in self.seen[start:]:
+            assert time.time() < end, f"never saw {text!r} in {self.seen[-300:]!r}"
+            if select.select([self.master], [], [], 0.05)[0]:
+                self.seen += os.read(self.master, 65536)
+
+    def send(self, text):
+        data = text.encode()
+        while data:
+            if select.select([self.master], [self.master], [], 1)[0]:
+                self.seen += os.read(self.master, 65536)
+            if select.select([], [self.master], [], 0)[1]:
+                data = data[os.write(self.master, data[:512]):]
+
+    def finish(self, timeout=10):
+        """Waits for the program to exit and answers its status."""
+        end = time.time() + timeout
+        while time.time() < end:
+            if select.select([self.master], [], [], 0.05)[0]:
+                self.seen += os.read(self.master, 65536)
+            pid, status = os.waitpid(self.pid, os.WNOHANG)
+            if pid:
+                assert termios.tcgetattr(self.slave) == self.before, "terminal settings changed"
+                return status
+        raise AssertionError("still running")
+
+
+def events(path):
+    lines = open(path).read().splitlines()
+    return json.loads(lines[0]), [json.loads(line) for line in lines[1:]]
+
+
+def output(path):
+    return "".join(data for _, kind, data in events(path)[1] if kind == "o")
+
+
+def test_shell_session():
+    t = Terminal(REELTERM, "record", "shell.cast")
+    t.wait_for("$ ")
+    t.send("echo caf\u00e9 $((6 * 7))\r")
+    t.wait_for("café 42")
+    resize(t.master, 40, 100)
+    time.sleep(0.4)
+    t.send("stty size\r")
+    t.wait_for("40 100")
+    t.send("exit\r")
+    assert t.finish() == 0
+    head, rows = events("shell.cast")
+    assert (head["version"], head["width"], head["height"]) == (2, 80, 24)
+    assert set(head) == {"version", "width", "height"}, "the header names more than a size"
+    assert "café 42" in output("shell.cast")
+    assert ["r", "100x40"] in [row[1:] for row in rows]
+    assert [row[0] for row in rows] == sorted(row[0] for row in rows)
+    assert os.stat("shell.cast").st_mode & 0o777 == 0o600
+
+
+def test_hidden_password():
+    t = Terminal(REELTERM, "record", "password.cast")
+    t.wait_for("$ ")
+    t.send("read -rsp 'Password: ' p; echo; echo got ${#p}\r")
+    t.wait_for("Password: ")
+    time.sleep(0.2)
+    t.send("correct-horse\r")
+    t.wait_for("got 13")
+    t.send("exit\r")
+    assert t.finish() == 0
+    recording = open("password.cast").read()
+    assert "got 13" in recording and "correct" not in recording and "horse" not in recording
+
+
+def test_large_paste():
+    pasted = "0123456789" * 20000
+    t = Terminal(REELTERM, "record", "paste.cast", "-c", "stty raw -echo; echo ready; head -c 200000 | sha256sum")
+    t.wait_for("ready")
+    t.send(pasted)
+    assert t.finish() == 0
+    assert hashlib.sha256(pasted.encode()).hexdigest() in output("paste.cast")
+
+
+def test_command_status():
+    t = Terminal(REELTERM, "record", "status.cast", "-c", "echo hi; exit 7")
+    assert os.waitstatus_to_exitcode(t.finish()) == 7
+
+
+def test_killed_while_recording():
+    t = Terminal(REELTERM, "record", "killed.cast")
+    t.wait_for("$ ")
+    t.send("echo still here\r")
+    t.wait_for("still here")
+    os.kill(t.pid, signal.SIGTERM)
+    t.finish()
+    assert "still here" in output("killed.cast")
+
+
+def test_refusals():
+    t = Terminal(REELTERM, "record", "shell.cast")
+    assert os.waitstatus_to_exitcode(t.finish()) == 1 and b"--force" in t.seen
+    t = Terminal(REELTERM, "record", "inner.cast", env={"REELTERM_RECORDING": "1"})
+    assert os.waitstatus_to_exitcode(t.finish()) == 1 and not os.path.exists("inner.cast")
+
+
+def test_play_restores():
+    t = Terminal(REELTERM, "record", "vim.cast", "-c", r"printf '\033[?1049h\033[?25l\033[31mfull screen'; sleep 0.3; printf x")
+    t.finish()
+    t = Terminal(REELTERM, "play", "vim.cast")
+    t.wait_for("full screen")
+    os.kill(t.pid, signal.SIGINT)
+    t.finish()
+    assert t.seen.rstrip().endswith(b"\x1b[0 q") and b"\x1b[?25h" in t.seen and b"\x1b[?1049l" in t.seen
+
+
+tests = [value for name, value in list(globals().items()) if name.startswith("test_")]
+for test in tests:
+    test()
+    print(f"ok {test.__name__[5:].replace('_', ' ')}")

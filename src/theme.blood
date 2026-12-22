@@ -1,0 +1,134 @@
+/// Themes: the colors a recording is drawn with. A recording stores none, so any theme fits any
+/// recording.
+namespace reelterm
+
+@derive(Copy, Eq, Show)
+pub struct Rgb { pub r: u8, pub g: u8, pub b: u8 }
+
+@derive(Eq)
+pub struct Theme {
+    pub name: str
+    pub background: Rgb
+    pub foreground: Rgb
+    pub cursor: Rgb
+    /// The 16 ANSI colors.
+    pub palette: Vec<Rgb>
+    /// The scene behind the window, top left to bottom right.
+    pub backdrop: (Rgb, Rgb)
+}
+
+/// name, background, foreground, cursor, backdrop from, backdrop to, then ANSI 0 to 15.
+priv const BUILTIN: [str; 6] = [
+    "ember 16110f efe4da ff7a3d 6b2f1a 1c0f0c 2a2320 f2594b 9bbf65 f0b14a 6f9fd8 c98bc9 5fb8a8 d8cbc0 6b5d55 ff7a6b b5d980 ffc96b 8fb9ee e0a6e0 7fd4c4 fff6ee"
+    "paper fbf8f1 2b2a27 c2410c e9dfcb d3c3a5 efe8da b3261e 3f7a34 9a6700 1f5fa8 8a3a8c 0f7470 6f6a60 8a8478 cf3a30 4f9142 b57d0a 2f74c4 a24fa4 148a85 4a463f"
+    "midnight 0c1220 d5def0 7cc4ff 1c2d54 080c17 1b2436 f07178 8fd694 f5c97a 7aa8ff c39bff 6fd6e8 c5cfe2 56627c ff8b92 a9e8ae ffdb9a 9cbfff d6b6ff 93e6f4 f2f6ff"
+    "moss 101613 dce6db a6d672 21382a 0a0f0c 1f2923 e67e72 8cc87c e2c06a 78b0c8 bd9ad0 6cc7a7 c7d3c6 5d6c61 f59c91 a9e097 f3d58a 97cbe0 d2b4e4 8de0c2 f3f9f1"
+    "mono 111111 e6e6e6 ffffff 2b2b2b 0a0a0a 222222 b0b0b0 c8c8c8 dcdcdc 9a9a9a bcbcbc d0d0d0 d6d6d6 6a6a6a c4c4c4 dadada ececec b0b0b0 cecece e2e2e2 ffffff"
+    "rose fff7f6 3a2a30 c7365f f6d3d3 e2b4c4 f8e6e6 b8263f 47753a 96620c 3a5fb0 94398f 1b7477 806a71 937d84 d63c57 578a49 b0761a 4f76c9 ad50a8 278b8e 54424a"
+]
+
+pub const DEFAULT_THEME: str = "ember"
+
+pub fn theme_names() -> Vec<str> { [t[..t.find(" ") ?? 0].clone() for t in BUILTIN] }
+
+/// `#rrggbb`, with or without the `#`.
+pub fn parse_hex(text: str) -> Rgb fails { Fault } {
+    let hex = if text.starts_with("#") { text[1..].clone() } else { text.clone() }
+    let v: u64 = 0
+    for i in 0..hex.len() {
+        let c = hex.byte(i)
+        let n = if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else if c >= 'A' && c <= 'F' { c - 'A' + 10 } else {
+            fail Fault { msg: "'$text' is not a #rrggbb color" }
+        }
+        v = (v << 4) | n.to_u64()
+    }
+    if hex.len() != 6 { fail Fault { msg: "'$text' is not a #rrggbb color" } }
+    Rgb { r: (v >> 16).to_u8(), g: (v >> 8).to_u8(), b: v.to_u8() }
+}
+
+priv fn builtin(name: str) -> Option<Theme> fails { Fault } {
+    for line in BUILTIN {
+        let words = line.split(" ")
+        if words[0] != name { continue }
+        return .Some(Theme {
+            name: name.clone()
+            background: parse_hex(words[1])?
+            foreground: parse_hex(words[2])?
+            cursor: parse_hex(words[3])?
+            backdrop: (parse_hex(words[4])?, parse_hex(words[5])?)
+            palette: [parse_hex(words[i])? for i in 6..22u64]
+        })
+    }
+    .None
+}
+
+priv fn color_key(doc: toml.Value, key: str) -> Rgb fails { Fault } {
+    let .Some(text) = doc.get_str(key) else { fail Fault { msg: "'$key' is missing" } }
+    parse_hex(text)?
+}
+
+priv fn colors_key(doc: toml.Value, key: str, count: u64) -> Vec<Rgb> fails { Fault } {
+    let items = doc.get_array(key) ?? []
+    if items.len() != count { fail Fault { msg: "'$key' needs $count colors" } }
+    let out: Vec<Rgb> = []
+    for item in items {
+        let .Str(text) = item else { fail Fault { msg: "'$key' holds something that is not a color" } }
+        out.push(parse_hex(text)?)
+    }
+    out
+}
+
+pub fn Theme.parse(name: str, text: str) -> Theme fails { Fault } {
+    let doc = try { toml.parse(text)? } catch {
+        toml.Error { line, msg, .. } => fail Fault { msg: "line $line: $msg" }
+    }
+    let background = color_key(doc, "background")?
+    let foreground = color_key(doc, "foreground")?
+    let backdrop = colors_key(doc, "backdrop", 2)?
+    Theme {
+        name: name.clone()
+        background
+        foreground
+        cursor: if doc.get("cursor") is .None { foreground } else { color_key(doc, "cursor")? }
+        palette: colors_key(doc, "palette", 16)?
+        backdrop: (backdrop[0], backdrop[1])
+    }
+}
+
+/// A built-in theme by name, or a theme file by path.
+pub fn load_theme(name: str) -> Theme needs { std.sys.Fs } fails { Fault } {
+    if builtin(name)? is .Some(t) { return t }
+    if !name.ends_with(".toml") {
+        fail Fault { msg: "there is no theme '$name' (try ${std.text.join(theme_names(), ", ")}, or a .toml file)" }
+    }
+    let text = std.sys.Fs.read_text(name) catch { e => fail Fault { msg: "cannot read theme $name" } }
+    Theme.parse(name, text) catch { Fault { msg } => fail Fault { msg: "$name: $msg" } }
+}
+
+/// How the three planes of a picture hold color: as RGB for stills, or as BT.709 video.
+@derive(Copy, Eq)
+pub enum Space { Rgb, Video }
+
+/// A color as the value each of the three planes takes.
+@derive(Copy, Eq)
+pub struct Ink { pub planes: [u8; 3] }
+
+pub fn Rgb.ink(c: Rgb, space: Space) -> Ink {
+    if space is .Rgb { return Ink { planes: [c.r, c.g, c.b] } }
+    let r = c.r.to_f32() / 255.0
+    let g = c.g.to_f32() / 255.0
+    let b = c.b.to_f32() / 255.0
+    let y = 0.2126 * r + 0.7152 * g + 0.0722 * b
+    let u = (b - y) / 1.8556
+    let v = (r - y) / 1.5748
+    Ink { planes: [(16.5 + 219.0 * y).to_u8(), (128.5 + 224.0 * u).to_u8(), (128.5 + 224.0 * v).to_u8()] }
+}
+
+/// `t` of the way from `a` to `b`.
+pub fn Rgb.mix(a: Rgb, b: Rgb, t: f32) -> Rgb {
+    Rgb {
+        r: (std.f32.lerp(a.r.to_f32(), b.r.to_f32(), t) + 0.5).to_u8()
+        g: (std.f32.lerp(a.g.to_f32(), b.g.to_f32(), t) + 0.5).to_u8()
+        b: (std.f32.lerp(a.b.to_f32(), b.b.to_f32(), t) + 0.5).to_u8()
+    }
+}

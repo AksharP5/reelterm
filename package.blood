@@ -1,0 +1,21 @@
+/// `reelterm`: records terminal sessions as events and renders them as film.
+/// Capture (`record`), editing (`cut`, `redact`) and rendering (`film`) are plain functions in
+/// one namespace; `main` only parses arguments and wires the host.
+Package {
+    name: "reelterm"
+    version: "0.1.0"
+    toolchain: "0.0.19"
+    src: "src"
+    entry: "reelterm.main"
+    deps: [
+        Dep { name: "vt", source: .Blood, caps: [.Env] }
+        Dep { name: "pty", source: .Blood, allow_ffi: true }
+        Dep { name: "motion", source: .Blood }
+        Dep { name: "audio.sfx", source: .Blood, caps: [.Fs] }
+        Dep { name: "audio", source: .Blood, caps: [.Fs] }
+        Dep { name: "regex", source: .Blood }
+        Dep { name: "image", source: .Blood }
+        Dep { name: "toml", source: .Blood }
+    ]
+    ffi: Ffi {}
+}

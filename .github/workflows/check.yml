@@ -1,0 +1,36 @@
+name: check
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install Blood and FFmpeg
+        run: |
+          curl -fsSLO https://raw.githubusercontent.com/anomalyco/blood/v0.0.19/tools/install/install.sh
+          sh install.sh --version 0.0.19
+          rm install.sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          sudo apt-get update && sudo apt-get install --yes --no-install-recommends ffmpeg fontconfig
+      - run: blood pkg fetch
+      - run: blood check
+      - run: blood test
+      - run: blood build reelterm.main -o reelterm
+      - run: python3 -B tests/sessions.py ./reelterm
+      - name: Film the demo
+        run: ./reelterm render demo/demo.cast --cut demo/demo.cut.toml -o demo.mp4 && ffprobe -loglevel error -show_entries stream=width,height,codec_name -of csv=p=0 demo.mp4

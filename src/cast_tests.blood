@@ -1,0 +1,61 @@
+namespace reelterm
+
+test "a recording survives being written and read back" {
+    let reel = Reel { cols: 80, rows: 24, title: "say \"hi\"", events: [
+        Event { at: 1_500_000, what: .Output("\x1b[31mred\x1b[0m\r\n\u{2713}") }
+        Event { at: 2 * SECOND, what: .Resize { cols: 100, rows: 30 } }
+        Event { at: 3 * SECOND, what: .Mark("deploy") }
+    ] }
+    let text = reel.encode().to_str()?
+    let back = Reel.parse(text)?
+    assert back.encode().to_str()? == text
+    assert back.title == "say \"hi\""
+    assert back.events[0].at == 1_500_000
+    assert back.events[0].what is .Output(s) && s == "\x1b[31mred\x1b[0m\r\n\u{2713}"
+    assert back.max_size() == (100, 30)
+    assert back.mark("deploy") is .Some(at) && at == 3 * SECOND
+}
+
+test "asciicast v3 times are relative" {
+    let reel = Reel.parse("{\"version\":3,\"term\":{\"cols\":10,\"rows\":4}}\n# note\n[0.5,\"o\",\"a\"]\n[0.25,\"o\",\"b\"]\n[1,\"x\",\"0\"]\n")?
+    assert reel.events.len() == 2
+    assert reel.events[1].at == 750_000_000
+}
+
+test "a recording cut short keeps what was saved, and damage elsewhere is reported" {
+    let head = "{\"version\":2,\"width\":10,\"height\":4}\n[1.0,\"o\",\"a\"]\n"
+    assert Reel.parse("$head[2.0,\"o\",\"tor")?.events.len() == 1
+    let msg = try { Reel.parse("$head[2.0,\"o\",\"tor\n[3.0,\"o\",\"b\"]\n")?; "" } catch { Fault { msg } => msg }
+    assert msg == "line 3 is not an asciicast event"
+}
+
+test "tightening shortens long pauses only" {
+    let reel = Reel { cols: 1, rows: 1, events: [
+        Event { at: 100 * MILLI, what: .Output("a") }
+        Event { at: 10 * SECOND, what: .Output("b") }
+        Event { at: 10 * SECOND + 200 * MILLI, what: .Output("c") }
+    ] }
+    reel.tighten(SECOND, 2.0)
+    assert reel.events[0].at == 50 * MILLI
+    assert reel.events[1].at == 550 * MILLI
+    assert reel.events[2].at == 650 * MILLI
+}
+
+test "a film ends on the last prompt, not on the shell being told to exit" {
+    let events: Vec<Event> = [
+        Event { at: 1, what: .Output("$ ls\r\na  b\r\n$ ") }
+        Event { at: 2, what: .Output("e") }
+        Event { at: 3, what: .Output("x") }
+        Event { at: 4, what: .Output("it") }
+        Event { at: 5, what: .Output("\r\nexit\r\n") }
+    ]
+    let reel = Reel { cols: 20, rows: 5, events: move events }
+    reel.drop_goodbye()
+    assert reel.duration() == 1
+    let ctrl_d = Reel { cols: 20, rows: 5, events: [Event { at: 1, what: .Output("$ ") }, Event { at: 2, what: .Output("\r\n") }, Event { at: 3, what: .Output("exit\r\n") }] }
+    ctrl_d.drop_goodbye()
+    assert ctrl_d.duration() == 1
+    let plain = Reel { cols: 20, rows: 5, events: [Event { at: 1, what: .Output("$ ls\r\n") }, Event { at: 2, what: .Output("a  b\r\n") }] }
+    plain.drop_goodbye()
+    assert plain.duration() == 2
+}

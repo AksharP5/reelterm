@@ -1,0 +1,31 @@
+# The session in the README. Needs bash, bun, git and vim.
+size 78x24
+shell bash --noprofile --rcfile demo/rc
+env FORCE_COLOR=1
+pace 1.15
+
+run bun test
+until 1 fail
+wait 1.5
+
+run vim size.ts
+wait 1.1
+type 6Gf>
+wait 0.7
+type a=
+key esc
+wait 1.4
+type ZZ
+wait 0.4
+
+run bun test
+until 3 pass
+wait 0.7
+mark fixed
+wait 1.7
+
+run git commit -am "Roll over at a full kilobyte"
+until 1 file changed
+wait 0.6
+mark done
+wait 1.4

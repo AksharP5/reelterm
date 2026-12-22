@@ -1,0 +1,247 @@
+/// Recordings: asciicast v2 on disk, and the timed event list every other stage works from.
+/// v2 is what Reelterm writes; v3 (relative times) is read too, so asciinema files render as is.
+namespace reelterm
+
+/// A failure worth showing to a person, already worded for them.
+@derive(Show)
+pub struct Fault {
+    pub msg: str
+}
+
+pub enum What {
+    Output(str)
+    Resize { cols: u64, rows: u64 }
+    Mark(str)
+}
+
+/// One thing that happened, `at` nanoseconds after the recording began.
+pub struct Event {
+    pub at: u64
+    pub what: What
+}
+
+pub struct Reel {
+    pub cols: u64
+    pub rows: u64
+    pub title: str = ""
+    pub events: Vec<Event>
+}
+
+pub const SECOND: u64 = 1_000_000_000
+pub const MILLI: u64 = 1_000_000
+/// Larger grids than this are a corrupt header, not a terminal.
+priv const MAX_CELLS_PER_SIDE: u64 = 1000
+
+pub fn Reel.duration(r: Reel) -> u64 {
+    if r.events.is_empty() { 0 } else { r.events[r.events.len() - 1].at }
+}
+
+/// The largest grid the recording ever uses, which is what the film's layout has to hold.
+pub fn Reel.max_size(r: Reel) -> (u64, u64) {
+    let cols = r.cols
+    let rows = r.rows
+    for e in r.events {
+        if e.what is .Resize { cols: c, rows: w } {
+            cols = std.num.max(cols, c)
+            rows = std.num.max(rows, w)
+        }
+    }
+    (cols, rows)
+}
+
+/// When the marker `label` was dropped.
+pub fn Reel.mark(r: Reel, label: str) -> Option<u64> {
+    for e in r.events {
+        if e.what is .Mark(name) && name == label { return .Some(e.at) }
+    }
+    .None
+}
+
+/// Keeps what happens in `[from, to]`. The screen starts as it was at `from`.
+pub fn Reel.trim(mut r: Reel, from: u64, to: u64) {
+    let old = std.mem.replace(mut r.events, [])
+    for e in move old {
+        if e.at > to { break }
+        e.at = e.at.saturating_sub(from)
+        r.events.push(move e)
+    }
+}
+
+/// Shortens every pause longer than `idle` to exactly `idle`, then plays the result `speed` times
+/// faster. Only gaps change, so the order and content of the output stay what was recorded.
+pub fn Reel.tighten(mut r: Reel, idle: u64, speed: f64) {
+    let was: u64 = 0
+    let now: u64 = 0
+    for e in mut r.events {
+        // However long the shell took to start, the film opens on its prompt.
+        let longest = if was == 0 { std.num.min(idle, 100 * MILLI) } else { idle }
+        now += std.num.min(e.at.saturating_sub(was), longest)
+        was = e.at
+        e.at = (now.to_f64() / speed).to_u64()
+    }
+}
+
+/// The last two lines with anything on them.
+priv fn last_lines(t: vt.Terminal) -> (str, str) {
+    let last = ""
+    for up in 0..t.rows() {
+        let line = t.row_text(t.rows() - 1 - up)
+        if line.trim().is_empty() { continue }
+        if !last.is_empty() { return (line.trim().clone(), last) }
+        last = line.trim().clone()
+    }
+    ("", last)
+}
+
+/// Drops the goodbye that ends a recorded shell, so that the film closes on the last real prompt
+/// and not on someone typing `exit`.
+pub fn Reel.drop_goodbye(mut r: Reel) {
+    let t = vt.Terminal.new(r.rows, r.cols)
+    for e in r.events { e.what.play(mut t) }
+    let (above, line) = last_lines(t)
+    // A shell told `exit` may also print it; one sent ctrl-d only prints it.
+    if line == "exit" || line == "logout" { line = above.clone() }
+    if line.ends_with(" exit") { line = line[..line.len() - 5].trim().clone() } else if line != above { return }
+    let again = vt.Terminal.new(r.rows, r.cols)
+    let keep: u64 = 0
+    for i in 0..r.events.len() {
+        r.events[i].what.play(mut again)
+        // The cursor must still be on that prompt, not on the line that ctrl-d moved it to.
+        if again.row_text(again.cursor().row).trim() == line { keep = i + 1 }
+    }
+    if keep == 0 { return }
+    while r.events.len() > keep { let _ = r.events.try_pop() }
+}
+
+/// Feeds a terminal one event.
+pub fn What.play(w: What, mut t: vt.Terminal) {
+    match w {
+        .Output(text) => t.feed_str(text)
+        .Resize { cols, rows } => t.resize(rows, cols)
+        .Mark(_) => {}
+    }
+}
+
+/// `"COLSxROWS"`, as asciicast v3 and Reelterm's own flags write a grid.
+pub fn parse_grid(text: str) -> Option<(u64, u64)> {
+    let at = text.find("x") ?? return .None
+    let cols = std.num.parse_u64(text[..at]) ?? 0
+    let rows = std.num.parse_u64(text[at + 1..]) ?? 0
+    if cols == 0 || rows == 0 || cols > MAX_CELLS_PER_SIDE || rows > MAX_CELLS_PER_SIDE { return .None }
+    .Some((cols, rows))
+}
+
+priv fn seconds_to_ns(s: f64) -> u64 {
+    (std.f64.max(s, 0.0) * 1.0e9 + 0.5).to_u64()
+}
+
+priv fn read_header(line: str) -> (u64, Reel) fails { std.json.Bad, Fault } {
+    let head = std.json.Cursor.new(line)
+    let version = head.field("version")?.as_u64()?
+    let size = match version {
+        2 => parse_grid("${head.field("width")?.as_u64()?}x${head.field("height")?.as_u64()?}")
+        3 => {
+            let term = head.field("term")?
+            parse_grid("${term.field("cols")?.as_u64()?}x${term.field("rows")?.as_u64()?}")
+        }
+        _ => fail Fault { msg: "asciicast version $version is not supported (2 and 3 are)" }
+    }
+    let .Some((cols, rows)) = size else { fail Fault { msg: "the header has no usable terminal size" } }
+    (version, Reel { cols, rows, title: head.str_or("title", "")?, events: [] })
+}
+
+priv fn read_event(line: str) -> (f64, Option<What>) fails { std.json.Bad } {
+    let row = std.json.Cursor.new(line)
+    let time = row.index(0)?.as_f64()?
+    let code = row.index(1)?.as_str()?
+    let data = row.index(2)?
+    let what: Option<What> = match code {
+        "o" => .Some(.Output(data.as_str()?))
+        "m" => .Some(.Mark(data.as_str()?))
+        "r" => {
+            match parse_grid(data.as_str()?) {
+                .Some((cols, rows)) => .Some(.Resize { cols, rows })
+                .None => .None
+            }
+        }
+        // "i" (keystrokes) and "x" (exit status) have nothing to draw.
+        _ => .None
+    }
+    (time, move what)
+}
+
+/// Reads an asciicast v2 or v3 file. A torn last line (a recording cut short) is dropped; damage
+/// anywhere else is an error that names the line.
+pub fn Reel.parse(text: str) -> Reel fails { Fault } {
+    let head_end = text.find("\n") ?? text.len()
+    if head_end == 0 { fail Fault { msg: "the recording is empty" } }
+    let (version, reel) = try { read_header(text[..head_end].clone())? } catch {
+        std.json.Bad { .. } => fail Fault { msg: "line 1 is not an asciicast header" }
+        f => fail f
+    }
+    let clock: u64 = 0
+    let number: u64 = 1
+    let from = head_end + 1
+    while from < text.len() {
+        let end = text.find_from("\n", from) ?? text.len()
+        let line = text[from..end].clone()
+        from = end + 1
+        number += 1
+        if line.is_empty() || line.starts_with("#") { continue }
+        let (time, what) = try { read_event(line)? } catch {
+            std.json.Bad { .. } => {
+                if from >= text.len() { break }
+                fail Fault { msg: "line $number is not an asciicast event" }
+            }
+        }
+        let t = seconds_to_ns(time)
+        clock = if version == 3 { clock + t } else { std.num.max(clock, t) }
+        if move what is .Some(w) { reel.events.push(Event { at: clock, what: move w }) }
+    }
+    reel
+}
+
+priv fn push_json_text(mut out: std.bytes.Bytes, s: str) {
+    std.json.push_str_with(mut out, s, std.json.PutStrOptions { escape_del: true })
+}
+
+/// The asciicast v2 header line. `env` and the command are left out on purpose: both can name
+/// things the person recording never put on screen.
+pub fn write_header(mut out: std.bytes.Bytes, cols: u64, rows: u64, title: str) {
+    out.push_str("{\"version\":2,\"width\":$cols,\"height\":$rows")
+    if !title.is_empty() {
+        out.push_str(",\"title\":")
+        push_json_text(mut out, title)
+    }
+    out.push_str("}\n")
+}
+
+/// One event line, timed to the microsecond.
+pub fn write_event(mut out: std.bytes.Bytes, at: u64, what: What) {
+    let us = at / 1000
+    let frac = "${us % 1_000_000 + 1_000_000}"
+    out.push_str("[${us / 1_000_000}.${frac[1..]},\"")
+    match what {
+        .Output(text) => { out.push_str("o\","); push_json_text(mut out, text) }
+        .Resize { cols, rows } => out.push_str("r\",\"${cols}x${rows}\"")
+        .Mark(label) => { out.push_str("m\","); push_json_text(mut out, label) }
+    }
+    out.push_str("]\n")
+}
+
+pub fn Reel.encode(r: Reel) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    write_header(mut out, r.cols, r.rows, r.title)
+    for e in r.events { write_event(mut out, e.at, e.what) }
+    out
+}
+
+pub fn load(path: str) -> Reel needs { std.sys.Fs } fails { Fault } {
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        std.Malformed { .. } => fail Fault { msg: "$path is not UTF-8 text" }
+        e => fail Fault { msg: "cannot read $e" }
+    }
+    try { Reel.parse(text)? } catch {
+        Fault { msg } => fail Fault { msg: "$path: $msg" }
+    }
+}

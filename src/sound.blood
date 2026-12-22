@@ -1,0 +1,36 @@
+/// The sound of typing, synthesized from the moments characters appeared. Recordings hold no
+/// keystrokes, so every key sounds like one of a few kinds and never says which it was.
+namespace reelterm
+
+/// How long after a key goes down it comes back up, and how much quieter that is.
+priv const RELEASE: u64 = 74 * MILLI
+
+priv fn strike(mut track: audio.sfx.Track, tap: Tap, index: u64) {
+    // Hands move across the board; a fixed pattern of small shifts keeps two keys from sounding alike.
+    let drift = [-0.22f32, 0.10, -0.06, 0.24, 0.02, -0.14, 0.17][index % 7]
+    let force = [0.9f64, 1.0, 0.82, 0.96, 0.87][index % 5]
+    let up = tap.at + RELEASE
+    match tap.key {
+        .Enter => {
+            track.strike(tap.at, .Wood, 410.0, 44.0, 0.7, 0.3, 0.38)
+            track.strike(tap.at, .Felt, 140.0, 52.0, 0.4, 0.3, 0.46)
+            track.strike(up + 20 * MILLI, .Wood, 760.0, 16.0, 0.8, 0.3, 0.10)
+        }
+        .Space => {
+            track.strike(tap.at, .Wood, 480.0, 34.0, 0.6, 0.0, 0.25 * force)
+            track.strike(tap.at, .Felt, 170.0, 34.0, 0.35, 0.0, 0.30)
+            track.strike(up, .Wood, 700.0, 14.0, 0.7, 0.0, 0.08)
+        }
+        _ => {
+            track.key_press(tap.at, drift, .Hero)
+            track.strike(up, .Wood, 980.0 + force * 90.0, 12.0, 0.8, drift, 0.09 * force)
+        }
+    }
+}
+
+/// A WAV file `length` nanoseconds long with a sound for every tap.
+pub fn typing_wav(taps: [Tap], length: u64) -> Vec<u8> fails { Fault } {
+    let track = audio.sfx.Track.new(length, 48_000)
+    for i in 0..taps.len() { strike(mut track, taps[i], i) }
+    audio.encode_wav_i16(track.to_buffer()) catch { _ => fail Fault { msg: "this film is too long for sound" } }
+}

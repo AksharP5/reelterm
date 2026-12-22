@@ -1,0 +1,414 @@
+/// Fonts: character maps, TrueType outlines and their coverage bitmaps. Every read is bounds-checked and answers zero
+/// past the end, so a damaged font draws blanks instead of stopping a render.
+namespace reelterm
+
+pub struct Font {
+    priv data: Vec<u8>
+    priv glyf: u64
+    /// PostScript outlines, for fonts that have those instead.
+    priv cff: Option<Cff>
+    priv loca: u64
+    priv loca_long: bool
+    priv hmtx: u64
+    priv metrics: u64
+    priv cmap: u64
+    priv cmap_wide: bool
+    pub glyphs: u64
+    pub units: f32
+    pub ascent: f32
+    pub descent: f32
+}
+
+/// One glyph's coverage, 0 to 255 per pixel; `left` and `top` place it from the cell's corner.
+pub struct Bitmap {
+    pub left: i64 = 0
+    pub top: i64 = 0
+    pub w: u64 = 0
+    pub h: u64 = 0
+    pub cover: Vec<u8> = []
+}
+
+@derive(Copy)
+priv struct Point { x: f32, y: f32, on: bool }
+
+/// Font units to pixels: `x' = x * sx + y * shear + dx`, `y' = dy - y * sy`.
+@derive(Copy)
+pub struct Place {
+    pub scale: f32
+    pub dx: f32 = 0.0
+    pub dy: f32 = 0.0
+    /// Slant for fonts without an italic: about 0.2 looks like one.
+    pub shear: f32 = 0.0
+    /// Extra stroke width in pixels, for fonts without a bold.
+    pub embolden: f32 = 0.0
+}
+
+@inline
+priv fn u16_at(d: [u8], at: u64) -> u64 {
+    if at + 2 > d.len() { return 0 }
+    (d[at].to_u64() << 8) | d[at + 1].to_u64()
+}
+
+@inline
+priv fn i16_at(d: [u8], at: u64) -> i64 { u16_at(d, at).to_i16().to_i64() }
+
+@inline
+priv fn u32_at(d: [u8], at: u64) -> u64 { (u16_at(d, at) << 16) | u16_at(d, at + 2) }
+
+priv fn table(d: [u8], dir: u64, tag: [u8]) -> u64 {
+    for i in 0..u16_at(d, dir + 4) {
+        let at = dir + 12 + i * 16
+        if at + 16 <= d.len() && d[at..at + 4].eq(tag) { return u32_at(d, at + 8) }
+    }
+    0
+}
+
+pub fn Font.parse(move data: Vec<u8>) -> Font fails { Fault } {
+    let d = data.view_of()
+    let dir: u64 = if d.len() >= 16 && d[0..4].eq(b"ttcf") { u32_at(d, 12) } else { 0 }
+    let glyf = table(d, dir, b"glyf")
+    let head = table(d, dir, b"head")
+    let hhea = table(d, dir, b"hhea")
+    let cmap = table(d, dir, b"cmap")
+    let post = table(d, dir, b"CFF ")
+    let cff: Option<Cff> = if post != 0 { Cff.parse(d, post) } else { .None }
+    if glyf == 0 && cff.is_none() { fail Fault { msg: "not a font with outlines Reelterm can read" } }
+    if head == 0 || hhea == 0 || cmap == 0 { fail Fault { msg: "a required font table is missing" } }
+    let sub: u64 = 0
+    let wide = false
+    for i in 0..u16_at(d, cmap + 2) {
+        let at = cmap + u32_at(d, cmap + 8 + i * 8)
+        let format = u16_at(d, at)
+        if format == 12 { sub = at; wide = true }
+        if format == 4 && !wide { sub = at }
+    }
+    let units = u16_at(d, head + 18)
+    if sub == 0 || units == 0 { fail Fault { msg: "the font has no Unicode character map" } }
+    Font {
+        glyf
+        cff: move cff
+        loca: table(d, dir, b"loca")
+        loca_long: u16_at(d, head + 50) != 0
+        hmtx: table(d, dir, b"hmtx")
+        metrics: u16_at(d, hhea + 34)
+        cmap: sub
+        cmap_wide: wide
+        glyphs: u16_at(d, table(d, dir, b"maxp") + 4)
+        units: units.to_f32()
+        ascent: i16_at(d, hhea + 4).to_f32()
+        descent: 0.0 - i16_at(d, hhea + 6).to_f32()
+        data: move data
+    }
+}
+
+/// The glyph for `cp`, or 0 (the font's "missing" box) when it has none.
+pub fn Font.glyph(f: Font, cp: u32) -> u64 {
+    let d = f.data.view_of()
+    let c = cp.to_u64()
+    if f.cmap_wide {
+        let lo: u64 = 0
+        let hi = std.num.min(u32_at(d, f.cmap + 12), d.len() / 12)
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            let at = f.cmap + 16 + mid * 12
+            if c < u32_at(d, at) { hi = mid } else if c > u32_at(d, at + 4) { lo = mid + 1 } else {
+                return u32_at(d, at + 8) + c - u32_at(d, at)
+            }
+        }
+        return 0
+    }
+    if c > 0xffff { return 0 }
+    let seg = u16_at(d, f.cmap + 6)
+    let ends = f.cmap + 14
+    for i in 0..seg / 2 {
+        if c > u16_at(d, ends + i * 2) { continue }
+        let start = u16_at(d, ends + seg + 2 + i * 2)
+        if c < start { return 0 }
+        let delta = u16_at(d, ends + seg * 2 + 2 + i * 2)
+        let slot = ends + seg * 3 + 2 + i * 2
+        let range = u16_at(d, slot)
+        if range == 0 { return (c + delta) & 0xffff }
+        let g = u16_at(d, slot + range + (c - start) * 2)
+        return if g == 0 { 0 } else { (g + delta) & 0xffff }
+    }
+    0
+}
+
+pub fn Font.advance(f: Font, glyph: u64) -> f32 {
+    if f.metrics == 0 { return 0.0 }
+    u16_at(f.data, f.hmtx + std.num.min(glyph, f.metrics - 1) * 4).to_f32()
+}
+
+/// Straight edges of a flattened outline, in pixels.
+pub struct Outline { xs: Vec<f32>, ys: Vec<f32> }
+
+pub fn Outline.line(mut o: Outline, x0: f32, y0: f32, x1: f32, y1: f32) {
+    o.xs.push(x0)
+    o.ys.push(y0)
+    o.xs.push(x1)
+    o.ys.push(y1)
+}
+
+/// Splits a quadratic curve finely enough that no edge strays a tenth of a pixel from it.
+priv fn Outline.curve(mut o: Outline, x0: f32, y0: f32, cx: f32, cy: f32, x1: f32, y1: f32) {
+    let bend = (x0 - 2.0 * cx + x1).abs() + (y0 - 2.0 * cy + y1).abs()
+    let n = std.num.clamp((bend * 1.25).sqrt().to_u64() + 1, 1, 32)
+    let px = x0
+    let py = y0
+    for i in 1..=n {
+        let t = i.to_f32() / n.to_f32()
+        let u = 1.0 - t
+        let x = u * u * x0 + 2.0 * u * t * cx + t * t * x1
+        let y = u * u * y0 + 2.0 * u * t * cy + t * t * y1
+        o.line(px, py, x, y)
+        px = x
+        py = y
+    }
+}
+
+/// The same for a cubic curve.
+pub fn Outline.cubic(mut o: Outline, a: (f32, f32), b: (f32, f32), c: (f32, f32), e: (f32, f32)) {
+    let bend = (a.0 - 2.0 * b.0 + c.0).abs() + (b.0 - 2.0 * c.0 + e.0).abs() + (a.1 - 2.0 * b.1 + c.1).abs() + (b.1 - 2.0 * c.1 + e.1).abs()
+    let n = std.num.clamp((bend * 2.0).sqrt().to_u64() + 1, 1, 32)
+    let last = a
+    for i in 1..=n {
+        let t = i.to_f32() / n.to_f32()
+        let u = 1.0 - t
+        let to = (
+            u * u * u * a.0 + 3.0 * u * u * t * b.0 + 3.0 * u * t * t * c.0 + t * t * t * e.0,
+            u * u * u * a.1 + 3.0 * u * u * t * b.1 + 3.0 * u * t * t * c.1 + t * t * t * e.1
+        )
+        o.line(last.0, last.1, to.0, to.1)
+        last = to
+    }
+}
+
+/// Walks one closed contour, filling in the on-curve points TrueType leaves implied.
+priv fn Outline.contour(mut o: Outline, pts: [Point]) {
+    let n = pts.len()
+    if n < 2 { return }
+    let first = pts[0]
+    let start = if first.on { first } else {
+        let last = pts[n - 1]
+        if last.on { last } else { Point { x: (first.x + last.x) / 2.0, y: (first.y + last.y) / 2.0, on: true } }
+    }
+    let at = start
+    let ctrl: Option<Point> = .None
+    for i in 0..=n {
+        let p = if i == n { start } else { pts[i] }
+        if ctrl is .Some(c) {
+            let to = if p.on { p } else { Point { x: (c.x + p.x) / 2.0, y: (c.y + p.y) / 2.0, on: true } }
+            o.curve(at.x, at.y, c.x, c.y, to.x, to.y)
+            at = to
+            ctrl = if p.on { .None } else { .Some(p) }
+        } else if p.on {
+            o.line(at.x, at.y, p.x, p.y)
+            at = p
+        } else {
+            ctrl = .Some(p)
+        }
+    }
+}
+
+priv fn Font.outline(f: Font, glyph: u64, xx: f32, xy: f32, yx: f32, yy: f32, dx: f32, dy: f32, depth: u64, mut o: Outline) {
+    let d = f.data.view_of()
+    let (at, end) = if f.loca_long {
+        (u32_at(d, f.loca + glyph * 4), u32_at(d, f.loca + glyph * 4 + 4))
+    } else {
+        (u16_at(d, f.loca + glyph * 2) * 2, u16_at(d, f.loca + glyph * 2 + 2) * 2)
+    }
+    if end <= at || depth > 5 { return }
+    let g = f.glyf + at
+    let contours = i16_at(d, g)
+    if contours < 0 {
+        let p = g + 10
+        loop {
+            let flags = u16_at(d, p)
+            let child = u16_at(d, p + 2)
+            p += 4
+            let ox: f32 = 0.0
+            let oy: f32 = 0.0
+            if flags & 1 != 0 {
+                ox = i16_at(d, p).to_f32()
+                oy = i16_at(d, p + 2).to_f32()
+                p += 4
+            } else {
+                ox = (u16_at(d, p) >> 8).to_i8().to_f32()
+                oy = u16_at(d, p).to_i8().to_f32()
+                p += 2
+            }
+            // F2Dot14 transform: uniform, per axis, or a full 2x2.
+            let a: f32 = 1.0
+            let b: f32 = 0.0
+            let c: f32 = 0.0
+            let e: f32 = 1.0
+            if flags & 0x08 != 0 {
+                a = i16_at(d, p).to_f32() / 16384.0
+                e = a
+                p += 2
+            } else if flags & 0x40 != 0 {
+                a = i16_at(d, p).to_f32() / 16384.0
+                e = i16_at(d, p + 2).to_f32() / 16384.0
+                p += 4
+            } else if flags & 0x80 != 0 {
+                a = i16_at(d, p).to_f32() / 16384.0
+                b = i16_at(d, p + 2).to_f32() / 16384.0
+                c = i16_at(d, p + 4).to_f32() / 16384.0
+                e = i16_at(d, p + 6).to_f32() / 16384.0
+                p += 8
+            }
+            f.outline(child, xx * a + xy * b, xx * c + xy * e, yx * a + yy * b, yx * c + yy * e, xx * ox + xy * oy + dx, yx * ox + yy * oy + dy, depth + 1, mut o)
+            if flags & 0x20 == 0 { break }
+        }
+        return
+    }
+    let n = contours.to_u64()
+    if n == 0 { return }
+    let count = u16_at(d, g + 10 + (n - 1) * 2) + 1
+    let p = g + 10 + n * 2
+    p += 2 + u16_at(d, p)
+    if p + count / 256 > d.len() { return }
+    let flags: Vec<u8> = Vec.with_capacity(count)
+    while flags.len() < count {
+        let v: u8 = if p < d.len() { d[p] } else { 0 }
+        p += 1
+        flags.push(v)
+        if v & 8 != 0 {
+            let again: u8 = if p < d.len() { d[p] } else { 0 }
+            p += 1
+            for r in 0..again { if flags.len() < count { flags.push(v) } }
+        }
+    }
+    let xs: Vec<i64> = Vec.with_capacity(count)
+    let ys: Vec<i64> = Vec.with_capacity(count)
+    for axis in 0..2u64 {
+        let short: u8 = if axis == 0 { 2 } else { 4 }
+        let same: u8 = if axis == 0 { 16 } else { 32 }
+        let v: i64 = 0
+        for k in 0..count {
+            let fl = flags[k]
+            if fl & short != 0 {
+                let step: i64 = if p < d.len() { d[p].to_i64() } else { 0 }
+                v += if fl & same != 0 { step } else { 0 - step }
+                p += 1
+            } else if fl & same == 0 {
+                v += i16_at(d, p)
+                p += 2
+            }
+            if axis == 0 { xs.push(v) } else { ys.push(v) }
+        }
+    }
+    let from: u64 = 0
+    let pts: Vec<Point> = []
+    for c in 0..n {
+        let last = u16_at(d, g + 10 + c * 2)
+        pts.clear()
+        while from <= last && from < count {
+            let x = xs[from].to_f32()
+            let y = ys[from].to_f32()
+            pts.push(Point { x: xx * x + xy * y + dx, y: yx * x + yy * y + dy, on: flags[from] & 1 != 0 })
+            from += 1
+        }
+        o.contour(pts)
+    }
+}
+
+/// Exact area coverage by signed accumulation: each edge adds the area to its right on every row
+/// it crosses, and a running sum along the row turns that into coverage.
+priv fn accumulate(o: Outline, left: f32, top: f32, w: u64, h: u64) -> Vec<f32> {
+    let stride = w + 2
+    let acc: Vec<f32> = Vec.filled(stride * h, 0.0)
+    let i: u64 = 0
+    while i + 1 < o.xs.len() {
+        let x0 = o.xs[i] - left
+        let y0 = o.ys[i] - top
+        let x1 = o.xs[i + 1] - left
+        let y1 = o.ys[i + 1] - top
+        i += 2
+        if y0 == y1 { continue }
+        let dir: f32 = if y0 < y1 { 1.0 } else { -1.0 }
+        if y0 > y1 {
+            let tx = x0
+            let ty = y0
+            x0 = x1
+            y0 = y1
+            x1 = tx
+            y1 = ty
+        }
+        let slope = (x1 - x0) / (y1 - y0)
+        let x = x0
+        let row = y0.to_u64()
+        while row < h && row.to_f32() < y1 {
+            let base = row * stride
+            let y_from = std.f32.max(y0, row.to_f32())
+            let y_to = std.f32.min(y1, row.to_f32() + 1.0)
+            let dy = y_to - y_from
+            let next = x + slope * dy
+            let area = dir * dy
+            let a = std.f32.max(std.f32.min(x, next), 0.0)
+            let b = std.f32.max(std.f32.max(x, next), 0.0)
+            let ai = std.num.min(a.to_u64(), w)
+            let bi = std.num.min(b.to_u64(), w)
+            if ai == bi {
+                let mid = (a + b) / 2.0 - ai.to_f32()
+                acc[base + ai] += area * (1.0 - mid)
+                acc[base + ai + 1] += area * mid
+            } else {
+                let per = area / (b - a)
+                // Column by column, the part of the edge's height that lands in each.
+                let from = a
+                for c in ai..=bi {
+                    let to = std.f32.min(b, c.to_f32() + 1.0)
+                    let share = per * (to - from)
+                    let mid = (from + to) / 2.0 - c.to_f32()
+                    acc[base + c] += share * (1.0 - mid)
+                    acc[base + c + 1] += share * mid
+                    from = to
+                }
+            }
+            x = next
+            row += 1
+        }
+    }
+    acc
+}
+
+/// Draws `glyph` at `place`. Blank and missing outlines answer an empty bitmap.
+pub fn Font.draw(f: Font, glyph: u64, place: Place) -> Bitmap {
+    let o = Outline { xs: [], ys: [] }
+    if f.cff is .Some(c) { c.outline(f.data, glyph, place, mut o) } else { f.outline(glyph, place.scale, place.shear * place.scale, 0.0, 0.0 - place.scale, place.dx, place.dy, 0, mut o) }
+    if o.xs.is_empty() { return Bitmap {} }
+    let x0 = o.xs[0]
+    let x1 = x0
+    let y0 = o.ys[0]
+    let y1 = y0
+    for x in o.xs { x0 = std.f32.min(x0, x); x1 = std.f32.max(x1, x) }
+    for y in o.ys { y0 = std.f32.min(y0, y); y1 = std.f32.max(y1, y) }
+    let left = x0.floor()
+    let top = y0.floor()
+    let w = (x1 + place.embolden - left).ceil().to_u64() + 1
+    let h = (y1 - top).ceil().to_u64() + 1
+    if w > 4096 || h > 4096 { return Bitmap {} }
+    let acc = accumulate(o, left, top, w, h)
+    let cover: Vec<u8> = Vec.with_capacity(w * h)
+    // A bold stroke is the shape smeared right by `embolden` pixels: the widest coverage under it.
+    let reach = place.embolden.ceil().to_u64()
+    let line: Vec<f32> = Vec.filled(w, 0.0)
+    for y in 0..h {
+        let sum: f32 = 0.0
+        for x in 0..w {
+            sum += acc[y * (w + 2) + x]
+            line[x] = std.f32.min(sum.abs(), 1.0)
+        }
+        for x in 0..w {
+            let c = line[x]
+            for k in 1..=reach {
+                if k > x { break }
+                let part = std.f32.min(place.embolden - (k - 1).to_f32(), 1.0)
+                c = std.f32.max(c, line[x - k] * part + line[x - k + 1] * (1.0 - part))
+            }
+            cover.push((c * 255.0 + 0.5).to_u8())
+        }
+    }
+    Bitmap { left: left.to_i64(), top: top.to_i64(), w, h, cover }
+}

@@ -1,0 +1,276 @@
+/// The `reelterm` command.
+namespace reelterm
+
+pub const VERSION: str = "0.1.0"
+
+/// Record a terminal session once, then film it as often as you like.
+@derive(cli.Command)
+priv enum Do {
+    @cli.Command(help: "Record a shell, a command, or a scripted take")
+    Record {
+        @cli.Command(positional: true, value_name: "FILE", help: "Where to write (default reel.cast)")
+        file: Option<str>
+        @cli.Command(short: "c", value_name: "COMMAND", help: "Record this command instead of a shell")
+        command: Option<str>
+        @cli.Command(value_name: "FILE", help: "Perform a take script instead of recording you")
+        take: Option<str>
+        @cli.Command(value_name: "TEXT", help: "Title shown above the terminal in films")
+        title: Option<str>
+        @cli.Command(help: "Replace FILE if it exists")
+        force: bool
+    }
+    @cli.Command(help: "Turn a recording into a video")
+    Render {
+        @cli.Command(positional: true, value_name: "FILE", help: "An asciicast recording, v2 or v3")
+        file: str
+        @cli.Command(short: "o", value_name: "FILE", help: ".mp4, .webm, .gif, .y4m, or - for YUV4MPEG2 on stdout (default FILE.mp4)")
+        output: Option<str>
+        settings: Settings
+        @cli.Command(value_name: "N", help: "Frames per second (default 60; 20 for .gif)")
+        fps: Option<u64>
+        @cli.Command(help: "Add the sound of typing")
+        sound: bool
+        @cli.Command(value_name: "CRF", help: "Lower is better and larger (default 16)")
+        quality: Option<u64>
+        @cli.Command(value_name: "NAME", help: "An FFmpeg video encoder, such as h264_nvenc")
+        encoder: Option<str>
+    }
+    @cli.Command(help: "Save one moment as a PNG")
+    Still {
+        @cli.Command(positional: true, value_name: "FILE", help: "An asciicast recording, v2 or v3")
+        file: str
+        @cli.Command(value_name: "WHEN", help: "Seconds into the film, or a marker (default: the end)")
+        at: Option<str>
+        @cli.Command(short: "o", value_name: "FILE", help: "Where to write (default FILE.png)")
+        output: Option<str>
+        settings: Settings
+    }
+    @cli.Command(help: "Play a recording in this terminal")
+    Play {
+        @cli.Command(positional: true, value_name: "FILE", help: "An asciicast recording, v2 or v3")
+        file: str
+        @cli.Command(value_name: "N", help: "Playback speed (default 1)")
+        speed: Option<str>
+        @cli.Command(value_name: "SECONDS", help: "Longest pause to keep (default 1)")
+        idle: Option<str>
+    }
+    @cli.Command(help: "Copy a recording with its secrets blocked out for good")
+    Redact {
+        @cli.Command(positional: true, value_name: "FILE", help: "An asciicast recording, v2 or v3")
+        file: str
+        @cli.Command(short: "o", value_name: "FILE", help: "Where to write (default FILE-redacted.cast)")
+        output: Option<str>
+        @cli.Command(value_name: "REGEX", help: "Also hide whatever this matches (repeatable)")
+        redact: Vec<str>
+    }
+    @cli.Command(help: "Describe a recording: size, length, markers, secrets")
+    Info {
+        @cli.Command(positional: true, value_name: "FILE", help: "An asciicast recording, v2 or v3")
+        file: str
+    }
+    @cli.Command(help: "List the built-in themes")
+    Themes
+}
+
+priv fn say(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(text) }
+
+priv fn print(text: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out_or_broken_pipe("$text\n") }
+
+/// `a/b.cast` with its extension swapped for `ending`.
+priv fn beside(path: str, ending: str) -> str {
+    let stem = if path.ends_with(".cast") { path[..path.len() - 5].clone() } else { path.clone() }
+    "$stem$ending"
+}
+
+/// `ns` as seconds with one decimal.
+priv fn seconds(ns: u64) -> str {
+    let tenths = (ns + 50 * MILLI) / (100 * MILLI)
+    "${tenths / 10}.${tenths % 10}"
+}
+
+/// The first of `reel.cast`, `reel-2.cast`, ... that is free.
+priv fn free_name() -> str needs { std.sys.Fs } {
+    if !(std.sys.Fs.exists("reel.cast") ?? false) { return "reel.cast" }
+    let n: u64 = 2
+    while std.sys.Fs.exists("reel-$n.cast") ?? false { n += 1 }
+    "reel-$n.cast"
+}
+
+priv fn do_record(file: Option<str>, command: Option<str>, take: Option<str>, title: str, force: bool) -> u8
+    needs { pty.PtySys, std.os.Libc, std.sys.Poll, std.sys.Tty, std.sys.Fs, std.sys.Signals, std.sys.Env, std.sys.Stdio } fails { Fault } {
+    let path = file ?? free_name()
+    if !force && (std.sys.Fs.exists(path) ?? true) { fail Fault { msg: "$path exists; pass --force to replace it" } }
+    if take is .Some(script) {
+        let text = std.sys.Fs.read_text(script) catch { _ => fail Fault { msg: "cannot read $script" } }
+        let t = Take.parse(text) catch { Fault { msg } => fail Fault { msg: "$script: $msg" } }
+        t.perform(path, title) catch { Fault { msg } => fail Fault { msg: "$script: $msg" } }
+        say("saved $path")
+        return 0
+    }
+    let words: Vec<str> = if command is .Some(line) { ["/bin/sh", "-c", line.clone()] } else { [] }
+    if command is .None { say("recording to $path; type exit to finish") }
+    let status = record(RecordOptions { path: path.clone(), command: move words, title: title.clone() })?
+    say("saved $path\nfilm it: reelterm render $path")
+    // A recorded command's own result matters to whatever ran us; how a shell was left does not.
+    if command is .None { return 0 }
+    match status {
+        .Exited(code) => code.to_u8()
+        .Signaled(n) => (128 + n).to_u8()
+        .Unknown => 1
+    }
+}
+
+priv fn do_render(file: str, output: Option<str>, s: Settings, fps: Option<u64>, sound: bool, quality: Option<u64>, encoder: Option<str>)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Fault } {
+    let path = output ?? beside(file, ".mp4")
+    let raw = path == "-" || path.ends_with(".y4m")
+    let gif = path.ends_with(".gif")
+    if !raw && !gif && !path.ends_with(".mp4") && !path.ends_with(".webm") && !path.ends_with(".mov") && !path.ends_with(".mkv") {
+        fail Fault { msg: "'$path' does not end in .mp4, .webm, .mov, .mkv, .gif or .y4m" }
+    }
+    let cut = if s.cut is .Some(c) { load_cut(c)? } else { Cut {} }
+    let rate: u64 = fps ?? cut.fps ?? (if gif { 20u64 } else { 60 })
+    if rate < 1 || rate > 240 { fail Fault { msg: "--fps is between 1 and 240" } }
+    let began = std.perf.now_ns()
+    let film = plan(file, s, cut, rate, if gif { "960x540" } else { "1080p" }, .Video)?
+    let length = film.frames * SECOND / rate
+    if raw {
+        write_y4m(mut film, path)?
+    } else {
+        let live = std.sys.Stdio.is_tty(2)
+        let total = film.frames
+        let shown: u64 = 101
+        let wav = "$path.sound.wav"
+        let e = Encode { path: path.clone(), crf: quality ?? 16, encoder: encoder.clone(), sound: .None }
+        if (sound || cut.sound) && !gif {
+            std.sys.Fs.write_atomic(wav, typing_wav(film.taps, length)?) catch { _ => fail Fault { msg: "cannot write $wav" } }
+            e.sound = .Some(wav.clone())
+        }
+        defer { if e.sound.is_some() { let _ = try std.sys.Fs.remove(wav) } }
+        film.encode(e) { done =>
+            let percent = done * 100 / total
+            if live && percent != shown {
+                shown = percent
+                let _ = try std.sys.Stdio.write_err_bytes("\r$percent%")
+            }
+        }?
+        if live { let _ = try std.sys.Stdio.write_err_bytes("\r\x1b[K") }
+    }
+    let took = std.perf.now_ns() - began
+    let hidden = film.hidden()
+    let note = if hidden == 0 { "" } else if hidden == 1 { ", 1 secret hidden" } else { ", $hidden secrets hidden" }
+    say("$path: ${seconds(length)} s at ${film.shape.width}x${film.shape.height}, made in ${seconds(took)} s$note")
+}
+
+priv fn write_y4m(mut film: Film, path: str) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Fault } {
+    if path == "-" {
+        // Whoever reads the pipe may stop early; that is their choice, not an error.
+        let _ = film.y4m { bytes => (try std.sys.Stdio.write_out(bytes)).is_ok() }
+        return
+    }
+    let file = std.sys.Fs.open(path, .Truncate) catch { _ => fail Fault { msg: "cannot write $path" } }
+    defer { let _ = try std.sys.Fs.close(move file) }
+    let written = film.y4m { bytes => (try std.sys.Fs.write_all(file, bytes)).is_ok() }
+    if !written { fail Fault { msg: "cannot write $path" } }
+}
+
+priv fn do_still(file: str, at: Option<str>, output: Option<str>, s: Settings)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Fault } {
+    let path = output ?? beside(file, ".png")
+    let cut = if s.cut is .Some(c) { load_cut(c)? } else { Cut {} }
+    let film = plan(file, s, cut, 60, "1080p", .Rgb)?
+    let when = if at is .Some(text) { film.find(Moment.parse(text))? } else { film.frames * SECOND / 60 }
+    let last = std.num.min(when * 60 / SECOND, film.frames - 1)
+    for i in 0..last + 1 { let _ = film.advance(i) }
+    let f = film.picture()
+    let n = f.width * f.height
+    let pixels: Vec<u8> = Vec.with_capacity(n * 4)
+    for i in 0..n {
+        for p in 0..3u64 { pixels.push(f.data[p * n + i]) }
+        pixels.push(255)
+    }
+    try {
+        let png = image.png_encode(image.Image { w: f.width.to_u32(), h: f.height.to_u32(), pixels: move pixels })?
+        std.sys.Fs.write_atomic(path, png)?
+    } catch { _ => fail Fault { msg: "cannot write $path" } }
+    say(path)
+}
+
+priv fn do_redact(file: str, output: Option<str>, patterns: [str]) needs { std.sys.Fs, std.sys.Stdio } fails { Fault } {
+    let path = output ?? beside(file, "-redacted.cast")
+    if path == file { fail Fault { msg: "write the redacted copy to another file, and check it before deleting the original" } }
+    let reel = load(file)?
+    let veil = Veil.new(true, patterns)?
+    veil.learn(reel)
+    let copy = veil.rewrite(reel)
+    // The copy is what gets shared, so it is searched again from scratch before it exists.
+    let check = Veil.new(true, patterns)?
+    check.learn(copy)
+    if check.found() > 0 { fail Fault { msg: "a rule still matches after redaction, so nothing was written; narrow the pattern" } }
+    try {
+        let out = create_recording(path)?
+        defer { let _ = try std.sys.Fs.close(move out) }
+        std.sys.Fs.write_all(out, copy.encode())?
+    } catch { _ => fail Fault { msg: "cannot write $path" } }
+    say("$path: ${if veil.found() == 1 { "1 secret" } else { "${veil.found()} secrets" }} hidden")
+}
+
+priv fn do_info(file: str) needs { std.sys.Fs, std.sys.Stdio } fails { Fault } {
+    let reel = load(file)?
+    let (cols, rows) = reel.max_size()
+    print("size      ${cols}x$rows")
+    print("length    ${seconds(reel.duration())} s")
+    let events = reel.events.len()
+    let veil = Veil.new(true, [])?
+    veil.learn(reel)
+    reel.tighten(SECOND, 1.0)
+    print("filmed    ${seconds(reel.duration())} s with pauses held to 1 s")
+    print("events    $events")
+    print("secrets   ${veil.found()}")
+    for e in reel.events { if e.what is .Mark(label) { print("marker    ${seconds(e.at)} s  $label") } }
+}
+
+priv fn do_themes() needs { std.sys.Fs, std.sys.Stdio } fails { Fault } {
+    for name in theme_names() {
+        if !std.sys.Stdio.is_tty(1) {
+            print(name)
+            continue
+        }
+        let t = load_theme(name)?
+        let b = t.background
+        let line = "\x1b[48;2;${b.r};${b.g};${b.b}m "
+        for i in 1..7u64 {
+            let c = t.palette[i]
+            line.push("\x1b[38;2;${c.r};${c.g};${c.b}m██")
+        }
+        print("$line \x1b[0m  $name")
+    }
+}
+
+priv fn run(args: Vec<str>) -> u8
+    needs { pty.PtySys, std.os.Libc, std.sys.Poll, std.sys.Tty, std.sys.Fs, std.sys.Signals, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks }
+    fails { Fault } {
+    let what = cli.parse_versioned<Do>("reelterm", VERSION, args) catch { usage => return cli.report(usage) }
+    match move what {
+        .Record { file, command, take, title, force } => return do_record(file, command, take, title ?? "", force)?
+        .Render { file, output, settings, fps, sound, quality, encoder } => do_render(file, output, settings, fps, sound, quality, encoder)?
+        .Still { file, at, output, settings } => do_still(file, at, output, settings)?
+        .Play { file, speed, idle } => play(file, speed, idle)?
+        .Redact { file, output, redact } => do_redact(file, output, redact)?
+        .Info { file } => do_info(file)?
+        .Themes => do_themes()?
+    }
+    0
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, std.tasks.PoolTasks } {
+        std.sys.Process.ignore_sigpipe()
+        run(std.os.args()) catch {
+            Fault { msg } => {
+                std.sys.Stdio.eprintln("reelterm: $msg")
+                1
+            }
+        }
+    }
+}

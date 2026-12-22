@@ -1,0 +1,36 @@
+/// `reelterm play`: a recording in the terminal it is run from.
+namespace reelterm
+
+/// Undoes what a recording cut short could leave behind: colors, a hidden cursor, the alternate
+/// screen, mouse reporting, bracketed paste, a custom cursor.
+priv const TIDY: str = "\x1b[0m\x1b[?2026l\x1b[?1049l\x1b[?25h\x1b[?1000;1002;1003;1006l\x1b[?2004l\x1b[?1l\x1b>\x1b[0 q\r\n"
+
+pub fn play(file: str, speed: Option<str>, idle: Option<str>)
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Tty, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Fault } {
+    let reel = load(file)?
+    let rate = flag_number(speed, "speed", .None, 1.0)?
+    let pause = flag_number(idle, "idle", .None, 1.0)?
+    if !(rate >= 0.1) || !(pause >= 0.05) { fail Fault { msg: "--speed is at least 0.1 and --idle at least 0.05" } }
+    reel.tighten((pause * 1.0e9).to_u64(), rate)
+    try {
+        let poller = std.sys.Poll.open()?
+        defer { let _ = try std.sys.Poll.close(mut poller) }
+        let signals = std.sys.Signals.open([.Int, .Term, .Hup])?
+        defer { let _ = try signals.close() }
+        if std.sys.Signals.poll_fd(signals) is .Some(fd) {
+            std.sys.Poll.register_fd(mut poller, fd, std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+        }
+        defer { let _ = try std.sys.Stdio.write_out(TIDY) }
+        let events: Vec<std.sys.PollEvent> = []
+        let began = std.perf.now_ns()
+        for e in reel.events {
+            loop {
+                let now = std.perf.now_ns() - began
+                if now >= e.at { break }
+                std.sys.Poll.wait(mut poller, mut events, .Some(e.at - now))?
+                if !events.is_empty() { return }
+            }
+            if e.what is .Output(text) { std.sys.Stdio.write_out(text)? }
+        }
+    } catch { _ => {} }
+}

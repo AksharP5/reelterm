@@ -1,0 +1,112 @@
+/// Settings: what the flags and the cut file ask for, checked once and turned into a film.
+namespace reelterm
+
+/// The settings `render` and `still` share. A flag wins over the same setting in the cut file.
+@derive(cli.Command)
+pub struct Settings {
+    @cli.Command(value_name: "FILE", help: "Read settings, looks and shots from a TOML cut file")
+    pub cut: Option<str> = .None
+    @cli.Command(short: "t", value_name: "NAME", help: "Theme name or .toml file (see `reelterm themes`)")
+    pub theme: Option<str> = .None
+    @cli.Command(short: "f", value_name: "NAME", help: "jetbrains, plex, a font file or an installed family")
+    pub font: Option<str> = .None
+    @cli.Command(value_name: "TEXT", help: "Title above the terminal")
+    pub title: Option<str> = .None
+    @cli.Command(short: "s", value_name: "SIZE", help: "720p, 1080p, 1440p, 4k, square, vertical or WxH (default 1080p; 960x540 for .gif)")
+    pub size: Option<str> = .None
+    @cli.Command(value_name: "N", help: "How close the camera gets; 1 keeps it still (default 1.6)")
+    pub zoom: Option<str> = .None
+    @cli.Command(value_name: "SECONDS", help: "Longest pause to keep (default 1)")
+    pub idle: Option<str> = .None
+    @cli.Command(value_name: "N", help: "Playback speed (default 1)")
+    pub speed: Option<str> = .None
+    @cli.Command(value_name: "WHEN", help: "Start here: seconds into the recording, or a marker")
+    pub from: Option<str> = .None
+    @cli.Command(value_name: "WHEN", help: "Stop here")
+    pub to: Option<str> = .None
+    @cli.Command(value_name: "REGEX", help: "Also hide whatever this matches (repeatable)")
+    pub redact: Vec<str> = []
+    @cli.Command(help: "Show passwords, tokens and keys the built-in rules would hide")
+    pub no_redact: bool = false
+}
+
+priv fn flag_number(flag: Option<str>, name: str, cut: Option<f64>, default: f64) -> f64 fails { Fault } {
+    let .Some(text) = flag else { return cut ?? default }
+    std.num.parse_f64(text) catch { _ => fail Fault { msg: "--$name takes a number, not '$text'" } }
+}
+
+/// Pixel sizes by name or as `WxH`. Video needs even sides.
+pub fn parse_size(text: str) -> (u64, u64) fails { Fault } {
+    let size: (u64, u64) = match text {
+        "720p" => (1280, 720)
+        "1080p" => (1920, 1080)
+        "1440p" => (2560, 1440)
+        "4k" | "2160p" => (3840, 2160)
+        "square" => (1080, 1080)
+        "vertical" => (1080, 1920)
+        _ => {
+            let at = text.find("x") ?? 0
+            (std.num.parse_u64(text[..at]) ?? 0, std.num.parse_u64(text[at + 1..]) ?? 0)
+        }
+    }
+    if size.0 < 160 || size.1 < 90 || size.0 > 7680 || size.1 > 7680 || size.0 % 2 != 0 || size.1 % 2 != 0 {
+        fail Fault { msg: "'$text' is not a size; use 1080p, 4k, square, vertical or an even WxH up to 7680" }
+    }
+    size
+}
+
+/// The recording at `path`, cut to the part that was asked for and with its goodbye dropped.
+priv fn load_part(path: str, s: Settings) -> Reel needs { std.sys.Fs } fails { Fault } {
+    let reel = load(path)?
+    if reel.events.is_empty() { fail Fault { msg: "$path has nothing in it" } }
+    reel.drop_goodbye()
+    let from = if s.from is .Some(when) { Moment.parse(when).find(reel)? } else { 0u64 }
+    let to = if s.to is .Some(when) { Moment.parse(when).find(reel)? } else { reel.duration() }
+    if from >= to && to > 0 { fail Fault { msg: "nothing is left between --from and --to" } }
+    reel.trim(from, to)
+    reel
+}
+
+/// Checks every setting and makes the film. `default_size` applies when nothing names one.
+pub fn plan(path: str, s: Settings, cut: Cut, fps: u64, default_size: str, space: Space) -> Film
+    needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Fault } {
+    let idle = flag_number(s.idle, "idle", cut.idle, 1.0)?
+    let speed = flag_number(s.speed, "speed", cut.speed, 1.0)?
+    let zoom = flag_number(s.zoom, "zoom", cut.zoom, 1.6)?
+    if !(idle >= 0.05) { fail Fault { msg: "--idle is at least 0.05 seconds" } }
+    if !(speed >= 0.1 && speed <= 20.0) { fail Fault { msg: "--speed is between 0.1 and 20" } }
+    if !(zoom >= 1.0 && zoom <= 4.0) { fail Fault { msg: "--zoom is between 1 and 4" } }
+    let (width, height) = parse_size(s.size ?? cut.size ?? default_size)?
+
+    let reel = load_part(path, s)?
+    reel.tighten((idle * 1.0e9).to_u64(), speed)
+
+    let theme = s.theme ?? cut.theme ?? DEFAULT_THEME
+    let font = s.font ?? cut.font ?? DEFAULT_FONT
+    let title = s.title ?? cut.title ?? reel.title
+    let look = Look { theme: load_theme(theme)?, face: load_face(font)?, title: title.clone() }
+    look.face.cover(reel)
+    let cues: Vec<Cue> = []
+    for l in cut.looks {
+        let face = load_face(l.font ?? font)?
+        face.cover(reel)
+        let next = Look { theme: load_theme(l.theme ?? theme)?, face: move face, title: title.clone() }
+        cues.push(Cue { at: l.at.find(reel)?, look: move next })
+    }
+    let shots: Vec<Shot> = []
+    for c in cut.shots {
+        let closest = c.zoom ?? zoom
+        shots.push(Shot { at: c.at.find(reel)?, area: c.area, zoom: std.f64.clamp(closest, 1.0, zoom).to_f32() })
+    }
+    if !shots.is_empty() && shots[0].at > 0 {
+        shots.push(Shot { at: 0, area: .None, zoom: 1.0 })
+        shots.sort_by { a, b => std.Ord.cmp(a.at, b.at) }
+    }
+
+    let patterns = cut.redact.clone()
+    for p in s.redact { patterns.push(p.clone()) }
+    let veil = Veil.new(!s.no_redact, patterns)?
+    veil.learn(reel)
+    if veil.gives_away(title) { fail Fault { msg: "the title contains something redaction hides; pass another --title" } }
+    Film.new(move reel, move look, move cues, Shape { width, height, fps, space }, zoom.to_f32(), move shots, move veil)
+}

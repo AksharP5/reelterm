@@ -1,0 +1,204 @@
+/// Line drawing, blocks, braille and powerline separators, drawn to the exact cell. Fonts leave
+/// seams between these at most sizes; drawing them from the cell's own edges cannot.
+namespace reelterm
+
+/// U+2500 to U+257F: the weight of each arm, as left, right, up, down.
+/// 0 none, 1 light, 2 heavy, 3 double; an all-zero entry is a dash, arc or diagonal.
+priv const ARMS: str = "11002200001100220000000000000000000000000000000001010201010202021001200110022002011002100120022010102010102020200111021101210112012202210212022210112011102110121022202120122022110121011201220111022102120222021110211012102210112021201220222011112111121122111121111211222121122121121212222122122122122222220000000000000000330000330301010303033001100330030310013003303010103030300311013303333011103330333301110333033310113033303311113333330000000000000000000000000000100000100100000120000020020000021200001221000021"
+
+/// Coverage of the region where `inside` holds, sampled 16 times per pixel.
+priv fn shape(w: u64, h: u64, inside: (f32, f32) -> bool) -> Bitmap {
+    let cover: Vec<u8> = Vec.with_capacity(w * h)
+    for y in 0..h {
+        for x in 0..w {
+            let hits: u32 = 0
+            for s in 0..16u64 {
+                let sx = x.to_f32() + ((s % 4).to_f32() + 0.5) / 4.0
+                let sy = y.to_f32() + ((s / 4).to_f32() + 0.5) / 4.0
+                if inside(sx, sy) { hits += 1 }
+            }
+            cover.push((hits * 255 / 16).to_u8())
+        }
+    }
+    Bitmap { w, h, cover }
+}
+
+priv fn Bitmap.fill(mut b: Bitmap, x0: u64, y0: u64, x1: u64, y1: u64) {
+    for y in y0..std.num.min(y1, b.h) {
+        for x in x0..std.num.min(x1, b.w) { b.cover[y * b.w + x] = 255 }
+    }
+}
+
+priv fn blank(w: u64, h: u64) -> Bitmap { Bitmap { w, h, cover: Vec.filled(w * h, 0) } }
+
+/// The pixel spans (up to two, for a double line) a stroke of `weight` covers across `size`.
+priv fn spans(size: u64, thin: u64, weight: u8) -> [(u64, u64); 2] {
+    let thick = if weight == 2 { thin * 2 } else { thin }
+    let mid = (size - std.num.min(thick, size)) / 2
+    if weight != 3 { return [(mid, mid + thick), (0, 0)] }
+    let near = mid.saturating_sub(thin)
+    [(near, near + thin), (mid + thin, mid + thin * 2)]
+}
+
+priv fn lines(w: u64, h: u64, thin: u64, arms: [u8]) -> Bitmap {
+    let b = blank(w, h)
+    // Each arm runs from its cell edge to the far side of whatever crosses it, so corners close.
+    let across = std.num.max(arms[2], arms[3])
+    let along = std.num.max(arms[0], arms[1])
+    let v = spans(w, thin, across)
+    let u = spans(h, thin, along)
+    let v_end = std.num.max(v[0].1, v[1].1)
+    let u_end = std.num.max(u[0].1, u[1].1)
+    for i in 0..4u64 {
+        if arms[i] == 0 { continue }
+        let upright = i >= 2
+        let far = i % 2 == 1
+        let pair = spans(if upright { w } else { h }, thin, arms[i])
+        for k in 0..2u64 {
+            let (a, z) = pair[k]
+            if z == 0 { continue }
+            // A double line's inner stroke stops at the near stroke of a double crossing it.
+            let opposite: u8 = arms[if far { i - 1 } else { i + 1 }]
+            let side: u8 = if upright { arms[k] } else { arms[2 + k] }
+            let crossing = if upright { u } else { v }
+            let crosses: u8 = if upright { along } else { across }
+            let from: u64 = if far {
+                if crosses == 3 && side == 3 { crossing[1].0 } else { crossing[0].0 }
+            } else { 0 }
+            let to: u64 = if far {
+                if upright { h } else { w }
+            } else if crosses == 3 && side == 3 {
+                crossing[0].1
+            } else if upright { u_end } else { v_end }
+            if crosses == 0 {
+                let half = (if upright { h } else { w }) / 2
+                if far { from = half } else { to = half }
+                if opposite == arms[i] { if far { from = half } else { to = half } }
+            }
+            if upright { b.fill(a, from, z, to) } else { b.fill(from, a, to, z) }
+        }
+    }
+    b
+}
+
+priv fn dashes(w: u64, h: u64, thin: u64, cp: u32) -> Bitmap {
+    let b = blank(w, h)
+    let n: u64 = if cp <= 0x2507 { 3 } else if cp <= 0x250b { 4 } else { 2 }
+    let heavy = cp & 1 == 1
+    let upright = cp & 2 != 0
+    let (a, z) = spans(if upright { w } else { h }, thin, if heavy { 2 } else { 1 })[0]
+    let size = if upright { h } else { w }
+    for i in 0..n {
+        let from = size * (i * 4 + 1) / (n * 4)
+        let to = size * (i * 4 + 3) / (n * 4)
+        if upright { b.fill(a, from, z, std.num.max(to, from + 1)) } else { b.fill(from, a, std.num.max(to, from + 1), z) }
+    }
+    b
+}
+
+/// Rounded corners: quarter circles that meet the straight strokes of their neighbors.
+priv fn arc(w: u64, h: u64, thin: u64, cp: u32) -> Bitmap {
+    let (va, _) = spans(w, thin, 1)[0]
+    let (ha, _) = spans(h, thin, 1)[0]
+    let half = thin.to_f32() / 2.0
+    let cx = va.to_f32() + half
+    let cy = ha.to_f32() + half
+    let right = cp == 0x256d || cp == 0x2570
+    let down = cp == 0x256d || cp == 0x256e
+    let r = std.f32.min(if right { w.to_f32() - cx } else { cx }, if down { h.to_f32() - cy } else { cy })
+    let ox = if right { cx + r } else { cx - r }
+    let oy = if down { cy + r } else { cy - r }
+    shape(w, h) { x, y =>
+        let past_x = if right { x >= ox } else { x <= ox }
+        let past_y = if down { y >= oy } else { y <= oy }
+        if past_x && past_y {
+            false
+        } else if past_x {
+            (y - cy).abs() <= half
+        } else if past_y {
+            (x - cx).abs() <= half
+        } else {
+            (std.f32.hypot(x - ox, y - oy) - r).abs() <= half
+        }
+    }
+}
+
+priv fn block(w: u64, h: u64, cp: u32) -> Bitmap {
+    let b = blank(w, h)
+    let n = (cp - 0x2580).to_u64()
+    if n == 0 { b.fill(0, 0, w, h / 2) }
+    if n >= 1 && n <= 8 { b.fill(0, h - (h * n + 4) / 8, w, h) }
+    if n >= 9 && n <= 15 { b.fill(0, 0, (w * (16 - n) + 4) / 8, h) }
+    if n == 16 { b.fill(w / 2, 0, w, h) }
+    if n >= 17 && n <= 19 {
+        let level = [64u8, 128, 192][n - 17]
+        return Bitmap { w, h, cover: Vec.filled(w * h, level) }
+    }
+    if n == 20 { b.fill(0, 0, w, (h + 4) / 8) }
+    if n == 21 { b.fill(w - (w + 4) / 8, 0, w, h) }
+    // Quadrants, as upper left, upper right, lower left, lower right bits.
+    if n >= 22 {
+        let bits = [4u64, 8, 1, 13, 9, 7, 11, 2, 6, 14][n - 22]
+        if bits & 1 != 0 { b.fill(0, 0, w / 2, h / 2) }
+        if bits & 2 != 0 { b.fill(w / 2, 0, w, h / 2) }
+        if bits & 4 != 0 { b.fill(0, h / 2, w / 2, h) }
+        if bits & 8 != 0 { b.fill(w / 2, h / 2, w, h) }
+    }
+    b
+}
+
+priv fn braille(w: u64, h: u64, cp: u32) -> Bitmap {
+    let fw = w.to_f32()
+    let fh = h.to_f32()
+    let r = std.f32.min(fw / 7.0, fh / 13.0) + 0.25
+    shape(w, h) { x, y =>
+        let col: u32 = if x < fw / 2.0 { 0 } else { 1 }
+        let row = std.num.min((y * 4.0 / fh).to_u32(), 3)
+        let bit = if row == 3 { 6 + col } else { col * 3 + row }
+        let dx = x - fw * (0.25 + 0.5 * col.to_f32())
+        let dy = y - fh * (0.125 + 0.25 * row.to_f32())
+        (cp >> bit) & 1 == 1 && dx * dx + dy * dy <= r * r
+    }
+}
+
+/// Powerline separators: solid and outlined triangles, and half circles, facing either way.
+priv fn powerline(w: u64, h: u64, thin: u64, cp: u32) -> Bitmap {
+    let fw = w.to_f32()
+    let fh = h.to_f32()
+    let kind = cp - 0xe0b0
+    let t = thin.to_f32()
+    shape(w, h) { x0, y =>
+        let x = if kind & 2 != 0 { fw - x0 } else { x0 }
+        let off = ((y - fh / 2.0) / (fh / 2.0)).abs()
+        let edge = if kind < 4 { fw * (1.0 - off) } else { fw * (1.0 - off * off).sqrt() }
+        x <= edge && (kind & 1 == 0 || x >= edge - t * 1.4)
+    }
+}
+
+/// The cell-exact drawing of `cp`, or none when the font should draw it.
+pub fn drawn(cp: u32, w: u64, h: u64) -> Option<Bitmap> {
+    let thin = std.num.max((w + 4) / 9, 1)
+    if cp >= 0x2500 && cp <= 0x257f {
+        let i = (cp - 0x2500).to_u64() * 4
+        if (cp >= 0x2504 && cp <= 0x250b) || (cp >= 0x254c && cp <= 0x254f) {
+            return .Some(dashes(w, h, thin, cp))
+        }
+        if cp >= 0x256d && cp <= 0x2570 { return .Some(arc(w, h, thin, cp)) }
+        if cp >= 0x2571 && cp <= 0x2573 {
+            let slope = h.to_f32() / w.to_f32()
+            let reach = thin.to_f32() / 2.0 * std.f32.hypot(1.0, slope)
+            return .Some(shape(w, h) { x, y =>
+                let rising = (h.to_f32() - y - x * slope).abs() <= reach
+                let falling = (y - x * slope).abs() <= reach
+                (cp != 0x2572 && rising) || (cp != 0x2571 && falling)
+            })
+        }
+        let text: [u8] = ARMS
+        let arms: [u8; 4] = [text[i] - '0', text[i + 1] - '0', text[i + 2] - '0', text[i + 3] - '0']
+        return .Some(lines(w, h, thin, arms))
+    }
+    if cp >= 0x2580 && cp <= 0x259f { return .Some(block(w, h, cp)) }
+    if cp >= 0x2800 && cp <= 0x28ff { return .Some(braille(w, h, cp)) }
+    if cp >= 0xe0b0 && cp <= 0xe0b7 { return .Some(powerline(w, h, thin, cp)) }
+    .None
+}

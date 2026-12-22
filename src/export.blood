@@ -1,0 +1,121 @@
+/// Where frames go: FFmpeg for finished video, or raw YUV4MPEG2 for any other encoder.
+namespace reelterm
+
+/// How hard FFmpeg works on the video.
+pub struct Encode {
+    pub path: str
+    pub crf: u64
+    /// An FFmpeg encoder name such as `h264_nvenc`, instead of the usual software one.
+    pub encoder: Option<str>
+    /// A sound file to lay under the picture.
+    pub sound: Option<str>
+}
+
+priv fn add_args(mut cmd: std.sys.Command, args: [str]) { for a in args { std.sys.arg(mut cmd, a) } }
+
+priv fn ffmpeg(e: Encode, s: Shape) -> std.sys.Command needs { std.tasks.Tasks } {
+    let cmd = std.sys.command("ffmpeg")
+    let bt709: [str; 8] = ["-color_range", "tv", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"]
+    add_args(mut cmd, ["-v", "error", "-nostdin", "-y", "-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", "${s.width}x${s.height}", "-r", "${s.fps}"])
+    add_args(mut cmd, bt709)
+    add_args(mut cmd, ["-i", "pipe:0"])
+    if e.sound is .Some(path) { add_args(mut cmd, ["-i", path.clone()]) }
+    if e.path.ends_with(".gif") {
+        add_args(mut cmd, ["-vf", "split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle"])
+        std.sys.arg(mut cmd, e.path)
+        return cmd
+    }
+    let webm = e.path.ends_with(".webm")
+    if e.encoder is .Some(name) {
+        // Hardware encoders spell quality differently; constant quality is `-cq` or `-global_quality`.
+        add_args(mut cmd, ["-c:v", name.clone()])
+        if name.contains("nvenc") { add_args(mut cmd, ["-preset", "p5", "-rc", "vbr", "-cq", "${e.crf + 3}", "-b:v", "0"]) } else { add_args(mut cmd, ["-global_quality", "${e.crf + 3}"]) }
+    } else if webm {
+        add_args(mut cmd, ["-c:v", "libvpx-vp9", "-crf", "${e.crf + 12}", "-b:v", "0", "-row-mt", "1", "-tile-columns", "2", "-deadline", "good", "-cpu-used", "4"])
+    } else {
+        // Left alone x264 runs half again as many threads as there are cores. One each is no
+        // slower beside the drawing and takes a fifth less memory.
+        add_args(mut cmd, ["-threads", "${std.tasks.Tasks.width()}", "-c:v", "libx264", "-preset", "veryfast", "-crf", "${e.crf}"])
+    }
+    add_args(mut cmd, ["-pix_fmt", "yuv420p"])
+    add_args(mut cmd, bt709)
+    if !webm { add_args(mut cmd, ["-movflags", "+faststart"]) }
+    if e.sound.is_some() {
+        add_args(mut cmd, ["-c:a", if webm { "libopus" } else { "aac" }, "-b:a", "160k", "-shortest"])
+    }
+    std.sys.arg(mut cmd, e.path)
+    cmd
+}
+
+/// A frame on its way to FFmpeg, and how many times in a row it is shown.
+priv struct Sheet { pixels: Vec<u8>, times: u64 }
+
+/// Sheets that exist at once: one being written while the next is drawn, and one to wait.
+priv const SHEETS: u64 = 3
+
+/// Runs FFmpeg on sheets as they come, handing each back to be drawn on again. Answers what went
+/// wrong, or nothing.
+priv fn develop(e: Encode, s: Shape, ready: std.sync.Channel<Sheet>, spare: std.sync.Channel<Vec<u8>>) -> str needs { std.sys.Process, std.tasks.Tasks } {
+    let pipe = std.sys.spawn_stdin(ffmpeg(e, s)) catch {
+        _ => {
+            std.sync.Channel.close(spare)
+            return "cannot run ffmpeg, which writes the video; install it, or render to .y4m"
+        }
+    }
+    let whole = true
+    loop {
+        let sheet = ready.recv() catch { std.sync.ChannelClosed => break }
+        for _ in 0..sheet.times {
+            if whole { whole = (try pipe.write_all(sheet.pixels)).is_ok() }
+        }
+        if !whole { std.sync.Channel.close(spare) }
+        let _ = spare.try_send(move sheet.pixels)
+    }
+    let out = pipe.close() catch { _ => return "ffmpeg stopped before the video was finished" }
+    if whole && out.status is .Code { code: 0 } { return "" }
+    "ffmpeg failed: ${std.text.from_utf8_lossy(out.stderr).trim()}"
+}
+
+/// Renders the whole film through FFmpeg. `progress` hears about every finished frame.
+pub fn Film.encode(mut f: Film, e: Encode, progress: (u64) -> ()) needs { std.tasks.Tasks, std.sys.Process } fails { Fault } {
+    let shape = f.shape
+    let ready = std.sync.Channel.new<Sheet>(SHEETS)
+    let spare = std.sync.Channel.new<Vec<u8>>(SHEETS)
+    let size = f.picture().data.len()
+    for _ in 0..SHEETS { let _ = spare.try_send(Vec.with_capacity<u8>(size)) }
+    let trouble = scope {
+        let writer = fork { develop(e, shape, ready, spare) }
+        let i: u64 = 0
+        let _ = f.advance(0)
+        while i < f.frames {
+            let pixels = spare.recv() catch { std.sync.ChannelClosed => break }
+            pixels.clear()
+            pixels.append_copy(f.picture().data)
+            let times: u64 = 1
+            i += 1
+            while i < f.frames && !f.advance(i) {
+                times += 1
+                i += 1
+            }
+            let _ = ready.send(Sheet { pixels: move pixels, times })
+            progress(i)
+        }
+        std.sync.Channel.close(ready)
+        std.tasks.Task.join_ok(move writer)
+    }
+    std.sync.Channel.release(move ready)
+    std.sync.Channel.release(move spare)
+    if !trouble.is_empty() { fail Fault { msg: trouble } }
+}
+
+/// Hands the film to `write` as YUV4MPEG2, which ffmpeg, x264, SvtAv1EncApp, mpv and most
+/// encoders read. Stops early, answering false, once `write` does.
+pub fn Film.y4m(mut f: Film, write: ([u8]) -> bool) -> bool needs { std.tasks.Tasks } {
+    let head = "YUV4MPEG2 W${f.shape.width} H${f.shape.height} F${f.shape.fps}:1 Ip A1:1 C420mpeg2 XYSCSS=420MPEG2 XCOLORRANGE=LIMITED\n"
+    if !write(head) { return false }
+    for i in 0..f.frames {
+        let _ = f.advance(i)
+        if !write("FRAME\n") || !write(f.picture().data) { return false }
+    }
+    true
+}

@@ -1,0 +1,137 @@
+/// Cuts: how a recording should look as a film, kept in a TOML file beside it. Everything in one
+/// can also be left out.
+namespace reelterm
+
+/// A moment: seconds into the film, or a marker in the recording.
+pub enum Moment { Seconds(f64), Mark(str) }
+
+/// A look to change to partway through.
+pub struct LookCut { pub at: Moment, pub theme: Option<str>, pub font: Option<str> }
+
+/// A camera position. Without an `area` it is the whole scene.
+pub struct ShotCut { pub at: Moment, pub area: Option<Area>, pub zoom: Option<f64> }
+
+pub struct Cut {
+    pub theme: Option<str> = .None
+    pub font: Option<str> = .None
+    pub title: Option<str> = .None
+    pub size: Option<str> = .None
+    pub fps: Option<u64> = .None
+    pub zoom: Option<f64> = .None
+    pub idle: Option<f64> = .None
+    pub speed: Option<f64> = .None
+    pub sound: bool = false
+    pub redact: Vec<str> = []
+    pub looks: Vec<LookCut> = []
+    pub shots: Vec<ShotCut> = []
+}
+
+/// `12.5` or `fixed`, as a flag spells a moment.
+pub fn Moment.parse(text: str) -> Moment {
+    let seconds = (try std.num.parse_f64(text)).ok() ?? return .Mark(text.clone())
+    .Seconds(seconds)
+}
+
+pub fn Moment.find(m: Moment, reel: Reel) -> u64 fails { Fault } {
+    match m {
+        .Seconds(s) => (std.f64.max(s, 0.0) * 1.0e9).to_u64()
+        .Mark(label) => reel.mark(label) ?? fail Fault { msg: "the recording has no marker '$label'" }
+    }
+}
+
+priv fn text_of(key: str, v: toml.Value) -> str fails { Fault } {
+    let .Str(s) = v else { fail Fault { msg: "'$key' is not text in quotes" } }
+    s.clone()
+}
+
+priv fn number_of(key: str, v: toml.Value) -> f64 fails { Fault } {
+    match v {
+        .Float(f) => f
+        .Int(i) => i.to_f64()
+        _ => fail Fault { msg: "'$key' is not a number" }
+    }
+}
+
+priv fn items_of(key: str, v: toml.Value) -> [toml.Value] from { v } fails { Fault } {
+    let .Array(items) = v else { fail Fault { msg: "'$key' is not a list" } }
+    items.view_of()
+}
+
+priv fn entries_of(v: toml.Value) -> [toml.Entry] from { v } fails { Fault } {
+    let .Table(entries) = v else { fail Fault { msg: "a [[look]] or [[shot]] is not a table" } }
+    entries.view_of()
+}
+
+priv fn moment_of(key: str, v: toml.Value) -> Moment fails { Fault } {
+    if v is .Str(label) { return .Mark(label.clone()) }
+    .Seconds(number_of(key, v)?)
+}
+
+/// `[left, top, right, bottom]` in cells.
+priv fn area_of(v: toml.Value) -> Area fails { Fault } {
+    let sides = [number_of("area", n)?.to_u64() for n in items_of("area", v)?]
+    if sides.len() != 4 || sides[0] >= sides[2] || sides[1] >= sides[3] {
+        fail Fault { msg: "'area' is [left, top, right, bottom], in columns and rows" }
+    }
+    Area { left: sides[0], top: sides[1], right: sides[2], bottom: sides[3] }
+}
+
+priv fn look_of(v: toml.Value) -> LookCut fails { Fault } {
+    let out = LookCut { at: .Seconds(-1.0), theme: .None, font: .None }
+    for e in entries_of(v)? {
+        match e.key {
+            "at" => out.at = moment_of("at", e.value)?
+            "theme" => out.theme = .Some(text_of("theme", e.value)?)
+            "font" => out.font = .Some(text_of("font", e.value)?)
+            _ => fail Fault { msg: "[[look]] has no setting '${e.key}' (it has at, theme, font)" }
+        }
+    }
+    if out.at is .Seconds(s) && s < 0.0 { fail Fault { msg: "[[look]] needs 'at'" } }
+    out
+}
+
+priv fn shot_of(v: toml.Value) -> ShotCut fails { Fault } {
+    let out = ShotCut { at: .Seconds(-1.0), area: .None, zoom: .None }
+    for e in entries_of(v)? {
+        match e.key {
+            "at" => out.at = moment_of("at", e.value)?
+            "area" => out.area = .Some(area_of(e.value)?)
+            "zoom" => out.zoom = .Some(number_of("zoom", e.value)?)
+            _ => fail Fault { msg: "[[shot]] has no setting '${e.key}' (it has at, area, zoom)" }
+        }
+    }
+    if out.at is .Seconds(s) && s < 0.0 { fail Fault { msg: "[[shot]] needs 'at'" } }
+    out
+}
+
+priv fn Cut.set(mut c: Cut, key: str, v: toml.Value) fails { Fault } {
+    match key {
+        "theme" => c.theme = .Some(text_of(key, v)?)
+        "font" => c.font = .Some(text_of(key, v)?)
+        "title" => c.title = .Some(text_of(key, v)?)
+        "size" => c.size = .Some(text_of(key, v)?)
+        "fps" => c.fps = .Some(number_of(key, v)?.to_u64())
+        "zoom" => c.zoom = .Some(number_of(key, v)?)
+        "idle" => c.idle = .Some(number_of(key, v)?)
+        "speed" => c.speed = .Some(number_of(key, v)?)
+        "sound" => c.sound = v is .Bool(true)
+        "redact" => c.redact = [text_of(key, p)? for p in items_of(key, v)?]
+        "look" => c.looks = [look_of(l)? for l in items_of(key, v)?]
+        "shot" => c.shots = [shot_of(l)? for l in items_of(key, v)?]
+        _ => fail Fault { msg: "there is no setting '$key'" }
+    }
+}
+
+pub fn Cut.parse(text: str) -> Cut fails { Fault } {
+    let doc = try { toml.parse(text)? } catch {
+        toml.Error { line, msg, .. } => fail Fault { msg: "line $line: $msg" }
+    }
+    let c = Cut {}
+    for e in entries_of(doc)? { c.set(e.key, e.value)? }
+    c
+}
+
+pub fn load_cut(path: str) -> Cut needs { std.sys.Fs } fails { Fault } {
+    let text = std.sys.Fs.read_text(path) catch { _ => fail Fault { msg: "cannot read $path" } }
+    Cut.parse(text) catch { Fault { msg } => fail Fault { msg: "$path: $msg" } }
+}

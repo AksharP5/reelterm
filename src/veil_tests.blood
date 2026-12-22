@@ -1,0 +1,89 @@
+namespace reelterm
+
+/// The screen after every event, with hidden cells as `#`.
+fn veiled(reel: Reel, patterns: [str]) -> Vec<str> fails { Fault } {
+    let veil = Veil.new(true, patterns)?
+    veil.learn(reel)
+    let t = vt.Terminal.new(reel.rows, reel.cols)
+    let screens: Vec<str> = []
+    for e in reel.events {
+        if e.what is .Output(text) { t.feed_str(text) }
+        let masks = veil.masks(t)
+        let screen = ""
+        for row in 0..reel.rows {
+            for col in 0..reel.cols {
+                let hidden = !masks.is_empty() && masks[row * reel.cols + col]
+                let c: u32 = if t.cell(row, col).content() is .Scalar(c) { c } else { ' ' }
+                std.text.push_scalar(mut screen, if hidden { '#' } else { c })
+            }
+        }
+        screens.push(move screen)
+    }
+    screens
+}
+
+fn typed(cols: u64, rows: u64, text: str) -> Reel {
+    let events = [Event { at: 0, what: .Output(std.text.from_scalar(c)) } for c in text.chars()]
+    Reel { cols, rows, events: move events }
+}
+
+test "a secret never shows while it is being typed" {
+    let secret = "ghp_x7Kq2Lm9Pz4Rt6Vw8Yb1"
+    let screens = veiled(typed(80, 2, "export GITHUB_TOKEN=$secret"), [])?
+    for screen in screens { assert !screen.contains("ghp") && !screen.contains("=g") }
+    assert screens[screens.len() - 1].contains("export GITHUB_TOKEN=########################")
+}
+
+test "a secret wrapped across rows and colored midway is hidden whole" {
+    let reel = Reel { cols: 20, rows: 4, events: [Event { at: 0, what: .Output("key is AKIAIOSFODNN\x1b[31m\x1b[1m7EXAMPLE ok") }] }
+    assert veiled(reel, [])?[0].trim() == "key is #################### ok"
+}
+
+test "a short password hides only after its label, and ordinary words stay readable" {
+    let reel = Reel { cols: 40, rows: 3, events: [Event { at: 0, what: .Output("password=blue\r\nthe sky is blue\r\ntoken count: 12") }] }
+    let screen = veiled(reel, [])?[0].clone()
+    assert screen.contains("password=####") && screen.contains("the sky is blue") && screen.contains("token count: 12")
+}
+
+test "every place a rule matches is hidden, however short the match" {
+    let reel = Reel { cols: 40, rows: 6, events: [Event { at: 0, what: .Output("ada pushed\r\npassword=blue\r\nroot token: blue\r\nsecret=hunter\r\nsecret=hunter-two\r\nok") }] }
+    let screen = veiled(reel, ["\\bada\\b"])?[0].clone()
+    assert screen.contains("### pushed") && screen.contains("password=####") && screen.contains("root token: ####")
+    assert !screen.contains("hunter")
+}
+
+test "a private key and a custom pattern are hidden" {
+    let text = "-----BEGIN OPENSSH PRIVATE KEY-----\r\nb3BlbnNzaC1rZXktdjEAAAAA\r\nQyNTUxOQAA\r\n-----END OPENSSH PRIVATE KEY-----\r\nhost db-7.internal up"
+    let reel = Reel { cols: 60, rows: 6, events: [Event { at: 0, what: .Output(text) }] }
+    let screen = veiled(reel, ["[a-z0-9-]+\\.internal"])?[0].clone()
+    assert !screen.contains("b3Bl") && !screen.contains("QyNT") && screen.contains("host ############# up")
+}
+
+/// Everything on screen at `until`: characters, colors and the cursor.
+fn picture(reel: Reel, until: u64) -> str {
+    let t = vt.Terminal.new(reel.rows, reel.cols)
+    for e in reel.events {
+        if e.at > until { break }
+        e.what.play(mut t)
+    }
+    let c = t.cursor()
+    "${t.format_vt(0)} at ${c.row},${c.col} ${c.shape} ${t.modes().cursor_visible}"
+}
+
+test "a rewritten recording shows the same screens and holds no secret anywhere" {
+    let secret = "ghp_x7Kq2Lm9Pz4Rt6Vw8Yb1"
+    let events: Vec<Event> = [
+        Event { at: 1, what: .Output("\x1b]0;token $secret\x07\x1b[1;38;5;12mhello\x1b[0m \x1b[4:3;48;2;9;8;7mworld\x1b[0m\r\n") }
+        Event { at: 2, what: .Output("TOKEN=$secret") }
+        Event { at: 3, what: .Output("\x1b[2K\r\x1b[?25l日本 \x1b[7mrow\x1b[0m\r\none\r\ntwo\r\nthree\r\nfour") }
+        Event { at: 4, what: .Resize { cols: 30, rows: 6 } }
+        Event { at: 5, what: .Output("\x1b[?25h\r\nlast\x1b[4 q") }
+    ]
+    let reel = Reel { cols: 40, rows: 4, title: secret.clone(), events: move events }
+    let veil = Veil.new(true, [])?
+    veil.learn(reel)
+    let copy = veil.rewrite(reel)
+    let bytes = copy.encode().to_str()?
+    assert !bytes.contains("ghp_") && bytes.contains("TOKEN=")
+    for at in [1u64, 3, 4, 5] { assert picture(copy, at) == picture(reel, at) }
+}

@@ -1,0 +1,129 @@
+/// `reelterm redact`: a recording with its secrets gone from the file, not only from the picture.
+/// The new recording is written from the hidden screen up, so nothing that was in the old byte
+/// stream but not on screen (window titles, links, clipboard writes, text that scrolled by inside
+/// one write) can be left in it.
+namespace reelterm
+
+priv fn push_color(mut out: str, c: vt.Color, base: u64) {
+    match c {
+        .Default => {}
+        .Indexed(i) => out.push(";${base + 8};5;$i")
+        .Rgb { r, g, b } => out.push(";${base + 8};2;$r;$g;$b")
+    }
+}
+
+priv fn push_style(mut out: str, s: vt.Style, flip: bool) {
+    out.push("\x1b[0")
+    if s.has_attr(ui.tokens.ATTR_BOLD) { out.push(";1") }
+    if s.has_attr(ui.tokens.ATTR_DIM) { out.push(";2") }
+    if s.has_attr(ui.tokens.ATTR_ITALIC) { out.push(";3") }
+    let line: u64 = match s.underline() { .None => 0, .Single => 1, .Double => 2, .Curly => 3, .Dotted => 4, .Dashed => 5 }
+    if line > 0 {
+        out.push(";4:$line")
+        push_color(mut out, s.underline_color(), 50)
+    }
+    if s.has_attr(ui.tokens.ATTR_REVERSE) != flip { out.push(";7") }
+    if s.has_attr(ui.tokens.ATTR_HIDDEN) { out.push(";8") }
+    if s.has_attr(ui.tokens.ATTR_STRIKE) { out.push(";9") }
+    push_color(mut out, s.fg(), 30)
+    push_color(mut out, s.bg(), 40)
+    out.push("m")
+}
+
+/// Row `row` of `t` as the escape sequences that draw it, blank cells at its end left off.
+priv fn row_bytes(t: vt.Terminal, row: u64, masks: [bool]) -> str {
+    let out = ""
+    let kept: u64 = 0
+    let last: Option<vt.Style> = .None
+    let flip = t.modes().reverse_video
+    for col in 0..t.cols() {
+        let cell = t.cell(row, col)
+        if cell.width() is .WideTail { continue }
+        let style = vt.resolve_cell_style(cell, t.style_at(row, col))
+        if last != .Some(style) {
+            push_style(mut out, style, flip)
+            last = .Some(style)
+        }
+        let wide = cell.width() is .Wide
+        if !masks.is_empty() && masks[row * t.cols() + col] { out.push(if wide { "██" } else { "█" }) } else {
+            match cell.content() {
+                .Scalar(c) => std.text.push_scalar(mut out, c)
+                .Grapheme(_) => out.push(t.grapheme_at(row, col))
+                _ => out.push(" ")
+            }
+        }
+        if !out.ends_with(" ") || !(style.bg() is .Default) || flip || style.has_attr(ui.tokens.ATTR_REVERSE) || !(style.underline() is .None) { kept = out.len() }
+    }
+    out[..kept].clone()
+}
+
+/// How many rows the screen scrolled up by, if that is all that happened to most of it.
+priv fn scrolled(was: [vt.RowKey], now: [vt.RowKey]) -> u64 {
+    for n in 1..now.len() {
+        if was[n] == now[0] && was[now.len() - 1] == now[now.len() - 1 - n] { return n }
+    }
+    0
+}
+
+/// A copy of `reel` that shows the same screens at the same times with every secret blocked out.
+pub fn Veil.rewrite(v: Veil, reel: Reel) -> Reel {
+    let t = vt.Terminal.new(reel.rows, reel.cols)
+    let title = if v.gives_away(reel.title) { "" } else { reel.title.clone() }
+    let copy = Reel { cols: reel.cols, rows: reel.rows, title: move title, events: [] }
+    let drawn: Vec<str> = Vec.filled(reel.rows, "")
+    let keys = [t.row_key(row) for row in 0..reel.rows]
+    let cursor = t.cursor()
+    let shown = true
+    for e in reel.events {
+        let out = ""
+        match e.what {
+            .Mark(label) => {
+                if !v.gives_away(label) { copy.events.push(Event { at: e.at, what: .Mark(label.clone()) }) }
+                continue
+            }
+            .Resize { cols, rows } => {
+                t.resize(rows, cols)
+                copy.events.push(Event { at: e.at, what: .Resize { cols, rows } })
+                drawn = Vec.filled(rows, "")
+                keys = [t.row_key(row) for row in 0..rows]
+                out.push("\x1b[0m\x1b[2J")
+            }
+            .Output(text) => t.feed_str(text)
+        }
+        // Half a synchronized redraw was never on screen.
+        if t.modes().sync_output { continue }
+        let masks = v.masks(t)
+        let rows = t.rows()
+        let now = [t.row_key(row) for row in 0..rows]
+        let up = if now[0] == keys[0] { 0u64 } else { scrolled(keys, now) }
+        if up > 0 {
+            out.push("\x1b[0m\x1b[$rows;1H")
+            for _ in 0..up {
+                out.push("\n")
+                let _ = drawn.try_remove(0)
+                drawn.push("")
+            }
+        }
+        keys = move now
+        for row in 0..rows {
+            let line = row_bytes(t, row, masks)
+            if line == drawn[row] { continue }
+            out.push("\x1b[${row + 1};1H$line\x1b[0m\x1b[K")
+            drawn[row] = move line
+        }
+        let at = t.cursor()
+        let visible = at.visible && t.modes().cursor_visible
+        if visible != shown { out.push(if visible { "\x1b[?25h" } else { "\x1b[?25l" }) }
+        if at.shape != cursor.shape {
+            let shape: u64 = match at.shape { .Block => 2, .Underline => 4, .Bar => 6 }
+            out.push("\x1b[$shape q")
+        }
+        if !out.is_empty() || at.row != cursor.row || at.col != cursor.col {
+            out.push("\x1b[${at.row + 1};${at.col + 1}H")
+            copy.events.push(Event { at: e.at, what: .Output(move out) })
+        }
+        cursor = at
+        shown = visible
+    }
+    copy
+}

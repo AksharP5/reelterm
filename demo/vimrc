@@ -1,0 +1,17 @@
+set nocompatible viminfo= noswapfile
+set number cursorline laststatus=0 noshowmode shortmess+=IF ttimeoutlen=0 noruler noshowcmd nohlsearch
+syntax on
+filetype plugin on
+set background=dark
+" Only the terminal's own 16 colors, so the editor changes with the theme like everything else.
+set t_Co=16
+highlight LineNr ctermfg=8
+highlight CursorLine cterm=NONE ctermbg=0
+highlight CursorLineNr cterm=NONE ctermfg=3
+highlight Comment ctermfg=8
+highlight Statement ctermfg=5
+highlight Type ctermfg=6
+highlight Constant ctermfg=2
+highlight Identifier ctermfg=4 cterm=NONE
+highlight PreProc ctermfg=5
+highlight Special ctermfg=3

@@ -1,4 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect width="64" height="64" rx="14" fill="#ea580c"/>
-  <text x="32" y="32" dy="0.35em" text-anchor="middle" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="32" font-weight="600" fill="#ffffff">R</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Reelterm">
+<defs><clipPath id="w"><rect width="64" height="64" rx="14"/></clipPath><clipPath id="c0"><rect x="0" width="42" height="64"/></clipPath><clipPath id="c1"><rect x="42" width="22" height="64"/></clipPath></defs>
+<g clip-path="url(#w)">
+<g clip-path="url(#c0)"><rect width="64" height="64" fill="#17110e"/><path fill="#ff7a3d" d="M17.9 47.0L10.5 47.0L16.4 30.9L10.5 14.9L17.9 14.9L23.8 31.0Z"/><rect x="33" y="16" width="18" height="32" fill="#ff7a3d"/></g>
+<g clip-path="url(#c1)"><rect width="64" height="64" fill="#fbf7ef"/><path fill="#c43c0c" d="M5.4 47.0L5.4 12.7L29.0 12.7L29.0 47.0ZM9.8 42.6L24.6 42.6L24.6 17.1L9.8 17.1Z"/><rect x="33" y="16" width="18" height="32" fill="#c43c0c"/></g>
+</g>
 </svg>

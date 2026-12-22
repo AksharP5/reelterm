@@ -1,0 +1,234 @@
+/// Takes: a session performed from a script instead of by hand. The program on screen is real and
+/// so is everything it prints; only the typist is not. One command per line:
+///
+///     size 90x26          the terminal, before anything runs
+///     shell bash --norc   what to run in it
+///     env NAME=value      added to an otherwise bare environment
+///     run cargo test      type a line, then enter
+///     type git st         type without entering
+///     key tab             press a key: enter, tab, up, ctrl-c, ... `key down 3` repeats
+///     wait 1.5            seconds
+///     until 12 passed     wait for a pattern in what appeared since the last key
+///     mark fixed          name this moment
+///     pace 1.4            type this much faster from here on
+namespace reelterm
+
+priv enum Step {
+    Type(str)
+    Press { bytes: str, times: u64 }
+    Wait(u64)
+    Until { pattern: regex.Matcher, text: str }
+    Mark(str)
+    Pace(f64)
+}
+
+priv struct Order { number: u64, step: Step }
+
+pub struct Take {
+    pub cols: u64 = 90
+    pub rows: u64 = 26
+    priv shell: Vec<str> = ["bash", "--noprofile", "--norc"]
+    priv env: Vec<(str, str)> = []
+    priv steps: Vec<Order> = []
+}
+
+/// How long `until` waits before the take has failed.
+priv const PATIENCE: u64 = 60 * SECOND
+/// The pause between finishing a line and entering it.
+priv const BEFORE_ENTER: u64 = 320 * MILLI
+
+priv fn key_bytes(name: str) -> Option<str> {
+    if name.starts_with("ctrl-") && name.len() == 6 {
+        let c = name.byte(5)
+        if c >= 'a' && c <= 'z' { return .Some(std.text.from_scalar((c - 'a' + 1).to_u32())) }
+    }
+    if name.starts_with("alt-") && name.len() == 5 { return .Some("\x1b${name[4..]}") }
+    match name {
+        "enter" => .Some("\r")
+        "tab" => .Some("\t")
+        "space" => .Some(" ")
+        "backspace" => .Some("\x7f")
+        "esc" => .Some("\x1b")
+        "up" => .Some("\x1b[A")
+        "down" => .Some("\x1b[B")
+        "right" => .Some("\x1b[C")
+        "left" => .Some("\x1b[D")
+        "home" => .Some("\x1b[H")
+        "end" => .Some("\x1b[F")
+        "pageup" => .Some("\x1b[5~")
+        "pagedown" => .Some("\x1b[6~")
+        "delete" => .Some("\x1b[3~")
+        _ => .None
+    }
+}
+
+priv fn needs_arg(number: u64, word: str, want: str) -> Fault { Fault { msg: "line $number: '$word' needs $want" } }
+
+priv fn Take.read_line(mut t: Take, number: u64, line: str) fails { Fault } {
+    let cut = line.find(" ") ?? line.len()
+    let word = line[..cut]
+    let rest = line[cut..].trim()
+    match word {
+        "size" => {
+            let .Some((cols, rows)) = parse_grid(rest) else { fail needs_arg(number, word, "COLSxROWS") }
+            t.cols = cols
+            t.rows = rows
+        }
+        "shell" => {
+            if rest.is_empty() { fail needs_arg(number, word, "a program") }
+            t.shell = [w.clone() for w in rest.split(" ") if !w.is_empty()]
+        }
+        "env" => {
+            let at = rest.find("=") ?? fail needs_arg(number, word, "NAME=value")
+            let name = rest[..at].clone()
+            t.env.push((name, rest[at + 1..].clone()))
+        }
+        "type" => t.steps.push(Order { number, step: .Type(rest.clone()) })
+        "run" => {
+            t.steps.push(Order { number, step: .Type(rest.clone()) })
+            t.steps.push(Order { number, step: .Wait(BEFORE_ENTER) })
+            t.steps.push(Order { number, step: .Press { bytes: "\r", times: 1 } })
+        }
+        "key" => {
+            let words = rest.split(" ")
+            let .Some(bytes) = key_bytes(words[0]) else { fail needs_arg(number, word, "a key such as enter, up or ctrl-c") }
+            let times: u64 = if words.len() > 1 { std.num.parse_u64(words[1]) ?? fail needs_arg(number, word, "a count after the key") } else { 1 }
+            t.steps.push(Order { number, step: .Press { bytes, times } })
+        }
+        "wait" => {
+            let seconds = std.num.parse_f64(rest) ?? fail needs_arg(number, word, "seconds")
+            t.steps.push(Order { number, step: .Wait((std.f64.max(seconds, 0.0) * 1.0e9).to_u64()) })
+        }
+        "until" => {
+            let pattern = regex.Matcher.compile(rest, regex.CompileOptions { budget: .Runtime }) catch { _ => fail needs_arg(number, word, "a pattern") }
+            t.steps.push(Order { number, step: .Until { pattern: move pattern, text: rest.clone() } })
+        }
+        "mark" => t.steps.push(Order { number, step: .Mark(rest.clone()) })
+        "pace" => {
+            let pace = std.num.parse_f64(rest) ?? fail needs_arg(number, word, "a number")
+            if !(pace > 0.0) { fail needs_arg(number, word, "a number above zero") }
+            t.steps.push(Order { number, step: .Pace(pace) })
+        }
+        _ => fail Fault { msg: "line $number: there is no command '$word'" }
+    }
+}
+
+pub fn Take.parse(text: str) -> Take fails { Fault } {
+    let t = Take {}
+    let number: u64 = 0
+    for raw in text.lines() {
+        number += 1
+        let line = raw.trim()
+        if line.is_empty() || line.starts_with("#") { continue }
+        t.read_line(number, line)?
+    }
+    t
+}
+
+/// Everything a take has going on while it runs.
+priv struct Rehearsal { term: vt.Terminal, capture: Capture, answers: Vec<vt.Event>, chunk: std.bytes.Bytes, ended: bool }
+
+/// Listens to the program for up to `span`, or until `done`, answering what it asks the terminal.
+priv fn Rehearsal.listen(mut s: Rehearsal, mut child: pty.Pty, mut poller: std.sys.Poller, span: u64, done: (vt.Terminal) -> bool)
+    needs { pty.PtySys, std.os.Libc, std.sys.Poll } fails { std.sys.IoError } {
+    let until = std.perf.now_ns() + span
+    let events: Vec<std.sys.PollEvent> = []
+    while !s.ended && !done(s.term) {
+        let now = std.perf.now_ns()
+        if now >= until { break }
+        std.sys.Poll.wait(mut poller, mut events, .Some(until - now))?
+        if events.is_empty() { continue }
+        s.chunk.clear()
+        let n = try { child.read_some(mut s.chunk)? } catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => continue
+            e => fail e
+        }
+        if n == 0 { s.ended = true }
+        s.capture.output(s.chunk)
+        s.term.feed(s.chunk)
+        s.term.drain_events(mut s.answers)
+        for e in s.answers { if e is .Reply(bytes) { child.write_all(bytes)? } }
+    }
+}
+
+/// How long a person takes to reach the next key: quick inside a word, slower between words. The
+/// sequence is fixed, so a take types the same way every time.
+@overflow(wrap)
+priv fn keystroke(mut seed: u64, c: u8, pace: f64) -> u64 {
+    seed = seed * 6364136223846793005 + 1442695040888963407
+    let chance = (seed >> 40).to_f64() / 16777216.0
+    let ms = 38.0 + 62.0 * chance * chance + (if c == ' ' { 34.0 } else { 0.0 })
+    (ms * 1.0e6 / pace).to_u64()
+}
+
+/// Performs `t` and records it to `path`.
+pub fn Take.perform(t: Take, path: str, title: str)
+    needs { pty.PtySys, std.os.Libc, std.sys.Poll, std.sys.Fs, std.sys.Env } fails { Fault } {
+    let env: Vec<(str, str)> = [("TERM", "xterm-256color"), ("COLORTERM", "truecolor"), ("PS1", "$ "), (NESTED_VAR, "1")]
+    for name in ["PATH", "HOME", "LANG"] {
+        if std.sys.Env.var(name) is .Some(value) { env.push((name.clone(), value)) }
+    }
+    for (name, value) in t.env { env.push((name.clone(), value.clone())) }
+    try {
+        let options = pty.SpawnOptions.new(pty.WinSize.new(t.rows.to_u16(), t.cols.to_u16()))
+        options.env = .Clear(move env)
+        let child = pty.Pty.spawn(t.shell[0], t.shell.view_of()[1..], options)?
+        defer { let _ = child.kill_and_close() }
+        let file = create_recording(path)?
+        defer { let _ = try std.sys.Fs.close(move file) }
+        let master = pty_fd(child)?
+        std.os.fcntl_nonblocking(master, true) catch { std.os.Errno { code } => fail std.sys.io_of(code, "pty") }
+        let poller = std.sys.Poll.open()?
+        defer { let _ = try std.sys.Poll.close(mut poller) }
+        std.sys.Poll.register(mut poller, master, std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+        let s = Rehearsal { term: vt.Terminal.new(t.rows, t.cols), capture: Capture.new(t.cols, t.rows, title), answers: [], chunk: std.bytes.Bytes.with_capacity(65_536), ended: false }
+        // Let the prompt appear before anyone types.
+        s.listen(mut child, mut poller, 5 * SECOND) { term => !(term.row_text(0).is_empty()) }?
+        s.listen(mut child, mut poller, 600 * MILLI) { _ => false }?
+        let seed: u64 = 20
+        let pace = 1.0
+        let known: Set<vt.RowKey> = Set.new()
+        for line in t.steps {
+            if s.ended { fail Fault { msg: "line ${line.number}: the program had already exited" } }
+            match line.step {
+                .Type(text) => {
+                    for c in text.chars() {
+                        let letter = std.text.from_scalar(c)
+                        child.write_all(letter)?
+                        s.listen(mut child, mut poller, keystroke(mut seed, letter.byte(0), pace)) { _ => false }?
+                    }
+                }
+                .Press { bytes, times } => {
+                    known = Set.new()
+                    for row in 0..t.rows { known.insert(s.term.row_key(row)) }
+                    for _ in 0..times {
+                        // Full-screen programs ask for arrows in their other spelling.
+                        if bytes.len() == 3 && bytes.starts_with("\x1b[") && s.term.modes().app_cursor {
+                            child.write_all("\x1bO${bytes[2..]}")?
+                        } else {
+                            child.write_all(bytes)?
+                        }
+                        s.listen(mut child, mut poller, if times > 1 { 130 * MILLI } else { 30 * MILLI }) { _ => false }?
+                    }
+                }
+                .Wait(span) => s.listen(mut child, mut poller, span) { _ => false }?
+                .Until { pattern, text } => {
+                    let found = false
+                    s.listen(mut child, mut poller, PATIENCE) { term =>
+                        each_line(term, known) { l => if pattern.captures(l.text).is_some() { found = true } }
+                        found
+                    }?
+                    if !found { fail Fault { msg: "line ${line.number}: '$text' never appeared" } }
+                }
+                .Mark(label) => s.capture.mark(label)
+                .Pace(p) => pace = p
+            }
+            s.capture.flush(file)?
+        }
+        s.capture.finish()
+        s.capture.flush(file)?
+    } catch {
+        Fault { msg } => fail Fault { msg }
+        e => fail Fault { msg: "the take failed: $e" }
+    }
+}

@@ -1,0 +1,191 @@
+/// The film: plays a recording against a clock and photographs it one frame at a time. The same
+/// recording and settings always give the same pixels.
+namespace reelterm
+
+/// A change of look partway through.
+pub struct Cue { pub at: u64, pub look: Look }
+
+@derive(Copy)
+pub struct Shape { pub width: u64, pub height: u64, pub fps: u64, pub space: Space }
+
+/// One look being filmed: its stage and the camera on it.
+priv struct Print {
+    stage: Stage
+    lens: Lens
+    frame: Frame
+    aim: [motion.Value; 3]
+    shot: u64
+}
+
+pub struct Film {
+    pub shape: Shape
+    pub shots: Vec<Shot>
+    /// When someone typed, for the sound of it.
+    pub taps: Vec<Tap>
+    /// Length in frames.
+    pub frames: u64
+    priv reel: Reel
+    priv next: u64
+    priv term: vt.Terminal
+    priv veil: Veil
+    priv zoom: f32
+    priv cues: Vec<Cue>
+    priv prints: Vec<Print>
+    priv cue_at: u64
+    /// The frame where two looks meet, while one wipes over the other.
+    priv mixed: Frame
+    priv mixing: bool
+    priv wiped: u64
+}
+
+/// How long the finished screen stays up, and how long before the end the camera is back out.
+priv const TAIL: u64 = 1800 * MILLI
+priv const OUTRO: u64 = 300 * MILLI
+priv const WIPE: u64 = 1000 * MILLI
+/// A redraw can arrive in several writes. A frame waits for the rest if it is this close behind.
+priv const TORN_GAP: u64 = 3 * MILLI
+priv const TORN_MOST: u64 = 8 * MILLI
+
+/// Prepares `reel` for filming. `zoom` is the closest the camera goes; at 1 it never moves. With
+/// no `shots` the camera directs itself.
+pub fn Film.new(move reel: Reel, move look: Look, move cues: Vec<Cue>, shape: Shape, zoom: f32, move shots: Vec<Shot>, move veil: Veil) -> Film needs { std.tasks.Tasks } {
+    let (cols, rows) = reel.max_size()
+    let stage = Stage.new(move look, shape.space, shape.width, shape.height, zoom, cols, rows)
+    let _ = stage.place(cols, rows)
+    let survey = Survey.of(reel)
+    if shots.is_empty() { shots = direct(survey.beats, stage, reel.duration() + OUTRO) }
+    let view = stage.frame(shots[0])
+    let print = Print {
+        stage: move stage
+        lens: Lens.new()
+        frame: Frame.new(shape.space, shape.width, shape.height)
+        aim: [motion.rest(view.x), motion.rest(view.y), motion.rest(view.ratio)]
+        shot: 0
+    }
+    Film {
+        shape
+        shots: move shots
+        taps: survey.taps.clone()
+        frames: ((reel.duration() + TAIL) * shape.fps + SECOND - 1) / SECOND
+        next: 0
+        term: vt.Terminal.new(reel.rows, reel.cols)
+        reel: move reel
+        veil: move veil
+        zoom
+        cues: move cues
+        prints: [move print]
+        cue_at: 0
+        mixed: Frame { space: shape.space, width: 0, height: 0, data: [] }
+        mixing: false
+        wiped: 0
+    }
+}
+
+/// How many different secrets this film hides.
+pub fn Film.hidden(f: Film) -> u64 { f.veil.found() }
+
+/// When in the film `m` is.
+pub fn Film.find(f: Film, m: Moment) -> u64 fails { Fault } { m.find(f.reel)? }
+
+/// The picture as of the last `advance`.
+pub fn Film.picture(f: Film) -> view Frame { if f.mixing { f.mixed } else { f.prints[f.prints.len() - 1].frame } }
+
+/// Feeds the terminal everything that has happened by `now`.
+priv fn Film.play_to(mut f: Film, now: u64) {
+    let until = now
+    while f.next < f.reel.events.len() {
+        let e: view Event = f.reel.events[f.next]
+        if e.at > until {
+            let tail = until + TORN_GAP
+            if e.at > tail || e.at > now + TORN_MOST || f.next == 0 { break }
+            // Only finish a burst that has already begun, never start the next one early.
+            if f.reel.events[f.next - 1].at + TORN_GAP < e.at || f.reel.events[f.next - 1].at + TORN_GAP < now { break }
+            until = e.at
+        }
+        e.what.play(mut f.term)
+        f.next += 1
+    }
+}
+
+/// Moves to frame `index`, which must follow the last one. Answers whether the picture changed.
+pub fn Film.advance(mut f: Film, index: u64) -> bool needs { std.tasks.Tasks } {
+    let now = index * SECOND / f.shape.fps
+    f.play_to(now)
+    let shot = f.prints[0].shot
+    while shot + 1 < f.shots.len() && f.shots[shot + 1].at <= now { shot += 1 }
+    if !f.cues.is_empty() && f.cues[0].at <= now {
+        if f.cues.try_remove(0) is .Some(cue) { f.cut_to(move cue.look, now) }
+    }
+    // A program between "begin" and "end synchronized update" is mid-redraw.
+    let hold = f.term.modes().sync_output && index > 0
+    let dt = 1.0 / f.shape.fps.to_f32()
+    let target = f.shots[shot]
+    let masks = if hold { [] } else { f.veil.masks(f.term) }
+    let changed = false
+    for p in mut f.prints {
+        if !hold { p.stage.show(f.term, masks) }
+        p.shot = shot
+        if p.shoot(target, if index == 0 { 0.0 } else { dt }) { changed = true }
+    }
+    if f.prints.len() < 2 { return changed }
+    let t = (now - f.cue_at).to_f32() / WIPE.to_f32()
+    if t >= 1.0 {
+        let _ = f.prints.try_remove(0)
+        f.mixing = false
+        return true
+    }
+    let edge = (std.f32.smoothstep(0.0, 1.0, t) * f.shape.width.to_f32() / 2.0).to_u64() * 2
+    if f.mixing && !changed && edge == f.wiped { return false }
+    f.wiped = edge
+    f.mixing = true
+    wipe(f.prints[0].frame, f.prints[1].frame, edge, mut f.mixed)
+    true
+}
+
+/// Moves this look's camera `dt` seconds toward `target` and takes the picture.
+priv fn Print.shoot(mut p: Print, target: Shot, dt: f32) -> bool needs { std.tasks.Tasks } {
+    let to = p.stage.frame(target)
+    let aim = [to.x, to.y, to.ratio]
+    for i in 0..3u64 {
+        motion.retarget(mut p.aim[i], aim[i])
+        // An eighth of a pixel, or its equivalent in zoom, is out of sight.
+        let still: f32 = if i == 2 { 0.0001 } else { 0.125 }
+        if dt > 0.0 { let _ = motion.advance(mut p.aim[i], motion.CAMERA.enter, dt, still) }
+    }
+    let view = View { x: p.aim[0].x, y: p.aim[1].x, ratio: p.aim[2].x }
+    p.lens.shoot(mut p.stage, view, mut p.frame)
+}
+
+/// Brings in the next look, its camera picking up exactly where the current one is.
+priv fn Film.cut_to(mut f: Film, move look: Look, now: u64) needs { std.tasks.Tasks } {
+    let (cols, rows) = f.reel.max_size()
+    let shape = f.shape
+    if f.prints.len() > 1 { let _ = f.prints.try_remove(0) }
+    let print = Print {
+        stage: Stage.new(move look, shape.space, shape.width, shape.height, f.zoom, cols, rows)
+        lens: Lens.new()
+        frame: Frame.new(shape.space, shape.width, shape.height)
+        aim: f.prints[0].aim
+        shot: f.prints[0].shot
+    }
+    f.prints.push(move print)
+    if f.mixed.width == 0 { f.mixed = Frame.new(shape.space, shape.width, shape.height) }
+    f.cue_at = now
+}
+
+/// Left of `edge` shows the new look, right of it the old one.
+priv fn wipe(old: Frame, new: Frame, edge: u64, mut out: Frame) {
+    let at: u64 = 0
+    for p in 0..3u64 {
+        let small = p > 0 && old.space is .Video
+        let w = if small { old.width / 2 } else { old.width }
+        let h = if small { old.height / 2 } else { old.height }
+        let cut = if small { edge / 2 } else { edge }
+        for y in 0..h {
+            let row = at + y * w
+            let _ = std.slice.copy_bytes(mut out.data[row..row + cut], new.data[row..row + cut])
+            let _ = std.slice.copy_bytes(mut out.data[row + cut..row + w], old.data[row + cut..row + w])
+        }
+        at += w * h
+    }
+}

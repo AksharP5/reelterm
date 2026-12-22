@@ -1,0 +1,112 @@
+/// The dry run: replays a recording once, without drawing, to learn where things happen. The
+/// camera, the typing sound and redaction all plan ahead from this.
+namespace reelterm
+
+/// A rectangle of cells, half-open.
+@derive(Copy, Eq, Show)
+pub struct Area { pub left: u64, pub top: u64, pub right: u64, pub bottom: u64 }
+
+pub fn Area.join(a: Area, b: Area) -> Area {
+    Area {
+        left: std.num.min(a.left, b.left)
+        top: std.num.min(a.top, b.top)
+        right: std.num.max(a.right, b.right)
+        bottom: std.num.max(a.bottom, b.bottom)
+    }
+}
+
+/// Screen activity: cells that changed at `at`.
+@derive(Copy)
+pub struct Beat { pub at: u64, pub area: Area }
+
+/// What kind of key an echo sounds like.
+@derive(Copy, Eq, Show)
+pub enum Key { Letter, Space, Enter, Erase }
+
+@derive(Copy)
+pub struct Tap { pub at: u64, pub key: Key }
+
+pub struct Survey { pub beats: Vec<Beat>, pub taps: Vec<Tap> }
+
+/// Output closer together than this is one change on screen.
+priv const TOGETHER: u64 = 8 * MILLI
+
+/// First and one past the last cell with something in it.
+priv fn extent(t: vt.Terminal, row: u64) -> Option<(u64, u64)> {
+    let first = t.cols()
+    let last: u64 = 0
+    for col in 0..t.cols() {
+        let blank = match t.cell(row, col).content() {
+            .Empty => true
+            .Scalar(c) => c == ' ' || c == 0
+            _ => false
+        }
+        if !blank {
+            first = std.num.min(first, col)
+            last = col + 1
+        }
+    }
+    if last == 0 { .None } else { .Some((first, last)) }
+}
+
+/// The key this output sounds like: a character or two echoed at the cursor, the way a shell or
+/// editor answers a person. Only output is looked at; Reelterm never sees the keys themselves.
+priv fn heard(text: str, before: vt.Cursor, after: vt.Cursor, since_tap: u64) -> Option<Key> {
+    if since_tap < 3 * SECOND && (before.row != after.row || text.contains("\n")) { return .Some(.Enter) }
+    if text.len() > 2000 || !after.visible || before.row != after.row { return .None }
+    if after.col == before.col + 1 || after.col == before.col + 2 {
+        if text == " " { return .Some(.Space) }
+        return .Some(.Letter)
+    }
+    if after.col + 1 == before.col { return .Some(.Erase) }
+    .None
+}
+
+pub fn Survey.of(reel: Reel) -> Survey {
+    let t = vt.Terminal.new(reel.rows, reel.cols)
+    let beats: Vec<Beat> = []
+    let taps: Vec<Tap> = []
+    let known: Set<vt.RowKey> = Set.new()
+    let last_tap: Option<u64> = .None
+    for i in 0..reel.events.len() {
+        let at = reel.events[i].at
+        match reel.events[i].what {
+            .Output(text) => {
+                let before = t.cursor()
+                t.feed_str(text)
+                let since: u64 = if last_tap is .Some(was) { at - was } else { 60 * SECOND }
+                if heard(text, before, t.cursor(), since) is .Some(key) {
+                    taps.push(Tap { at, key })
+                    last_tap = if key is .Enter { .None } else { .Some(at) }
+                }
+            }
+            .Resize { cols, rows } => t.resize(rows, cols)
+            .Mark(_) => continue
+        }
+        if i + 1 < reel.events.len() && reel.events[i + 1].at < at + TOGETHER { continue }
+        // Rows keep their identity when they scroll, so only rows with new content count.
+        let area: Option<Area> = .None
+        let lines: u64 = 0
+        let now: Set<vt.RowKey> = Set.new()
+        let cursor = t.cursor()
+        for row in 0..t.rows() {
+            let key = t.row_key(row)
+            now.insert(key)
+            if known.contains(key) { continue }
+            let .Some((left, right)) = extent(t, row) else { continue }
+            let here = Area { left, right, top: row, bottom: row + 1 }
+            area = if area is .Some(a) { .Some(a.join(here)) } else { .Some(here) }
+            lines += 1
+        }
+        known = move now
+        if area is .Some(a) {
+            // Someone typing cares about the cursor, not about whatever sits right-aligned beside it.
+            if lines == 1 && a.top == cursor.row && cursor.visible {
+                a.right = std.num.min(cursor.col + 6, t.cols())
+                a.left = std.num.min(a.left, cursor.col)
+            }
+            beats.push(Beat { at, area: a })
+        }
+    }
+    Survey { beats, taps }
+}

@@ -1,0 +1,12 @@
+# The shell the demo is recorded in: a copy of demo/tide in a throwaway directory, a short prompt,
+# and none of your own settings.
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
+export GIT_AUTHOR_NAME=Ada GIT_AUTHOR_EMAIL=ada@example.com GIT_COMMITTER_NAME=Ada GIT_COMMITTER_EMAIL=ada@example.com
+unset PROMPT_COMMAND
+export HISTFILE= PS1='\[\e[1;34m\]tide\[\e[0m\] \[\e[2m\]main\[\e[0m\] \[\e[1;33m\]❯\[\e[0m\] '
+vimrc=$PWD/demo/vimrc
+vim() { command vim -u "$vimrc" "$@"; }
+rm -rf /tmp/reelterm-demo && mkdir -p /tmp/reelterm-demo && cp -R demo/tide /tmp/reelterm-demo/tide
+cd /tmp/reelterm-demo/tide
+git init --quiet --initial-branch=main && git add . && git commit --quiet --message "Add humanSize"
+clear

@@ -1,0 +1,85 @@
+/// Finds typefaces: the two bundled ones, a font file, or anything fontconfig knows by name.
+namespace reelterm
+
+pub const DEFAULT_FONT: str = "jetbrains"
+
+priv fn unpack(packed: str) -> Font fails { Fault } {
+    // The bundled fonts were checked when they were embedded; this only fails on a bad build.
+    let bytes = try { std.compress.zstd.decompress(std.enc.base64_decode_vec(packed, .Standard)?, 4_000_000)? } catch {
+        _ => fail Fault { msg: "the bundled font is damaged" }
+    }
+    Font.parse(move bytes)?
+}
+
+/// `fc-match`'s answer, or none where there is no fontconfig.
+priv fn match_font(pattern: str) -> Option<(str, str)> needs { std.sys.Process } {
+    let cmd = std.sys.command("fc-match")
+    std.sys.arg(mut cmd, "-f")
+    std.sys.arg(mut cmd, "%{file}\n%{family}")
+    std.sys.arg(mut cmd, pattern)
+    let out = (try std.sys.Process.run(cmd)).ok() ?? return .None
+    let lines = out.stdout.split("\n")
+    if lines.len() < 2 || lines[0].is_empty() { return .None }
+    .Some((lines[0].clone(), lines[1].clone()))
+}
+
+priv fn read_font(path: str) -> Font needs { std.sys.Fs } fails { Fault } {
+    let bytes = std.sys.Fs.read(path) catch { e => fail Fault { msg: "cannot read font $e" } }
+    Font.parse(move bytes) catch { Fault { msg } => fail Fault { msg: "$path: $msg" } }
+}
+
+/// `name` is `jetbrains`, `plex`, a path to a font file, or an installed family such as `Fira Code`.
+pub fn load_face(name: str) -> Face needs { std.sys.Fs, std.sys.Process } fails { Fault } {
+    if name == "jetbrains" {
+        return Face { regular: unpack(reelterm.bundled.JETBRAINSMONOREGULAR)?, bold: .Some(unpack(reelterm.bundled.JETBRAINSMONOBOLD)?) }
+    }
+    if name == "plex" {
+        return Face { regular: unpack(reelterm.bundled.IBMPLEXMONOREGULAR)?, bold: .Some(unpack(reelterm.bundled.IBMPLEXMONOBOLD)?) }
+    }
+    if name.ends_with(".ttf") || name.ends_with(".ttc") || name.ends_with(".otf") { return Face { regular: read_font(name)? } }
+    // fontconfig always answers something, so make sure it is the family that was asked for.
+    let found = match_font("$name:style=Regular")
+    let .Some((path, family)) = found else { fail Fault { msg: "cannot look up the font '$name' without fontconfig; pass a font file" } }
+    if !std.text.lower(family).contains(std.text.lower(name)) {
+        fail Fault { msg: "no installed font is called '$name' (bundled: jetbrains, plex; or pass a font file)" }
+    }
+    let bold: Option<Font> = match match_font("$name:bold") {
+        .Some((file, _)) => if file == path { .None } else { (try read_font(file)).ok() }
+        .None => .None
+    }
+    Face { regular: read_font(path)?, bold: move bold }
+}
+
+/// Adds installed fonts for characters the recording prints and the face lacks. Each lookup costs
+/// a process, so it stops after a handful: past that the text is not missing a font, it is noise.
+pub fn Face.cover(mut f: Face, reel: Reel) needs { std.sys.Fs, std.sys.Process } {
+    let seen: Set<u32> = Set.new()
+    let lookups: u64 = 0
+    for e in reel.events {
+        let .Output(text) = e.what else { continue }
+        for c in text.chars() {
+            let cp: u32 = c
+            if cp < 0x80 || !seen.insert(cp) || f.covers(cp) || lookups >= 8 { continue }
+            // Joiners, variation selectors and combining marks draw nothing by themselves.
+            if cp == 0x200d || (cp >= 0xfe00 && cp <= 0xfe0f) { continue }
+            lookups += 1
+            if match_font(":charset=${hex_digits(cp)}") is .Some((path, _)) {
+                if (try read_font(path)).ok() is .Some(font) {
+                    if font.glyph(cp) != 0 { f.fallbacks.push(font) }
+                }
+            }
+        }
+    }
+}
+
+priv fn hex_digits(cp: u32) -> str {
+    let digits = "0123456789abcdef"
+    let out = ""
+    let shift: u32 = 24
+    while shift > 0 {
+        shift -= 4
+        let d = ((cp >> shift) & 15).to_u64()
+        out.push(digits[d..d + 1])
+    }
+    out
+}

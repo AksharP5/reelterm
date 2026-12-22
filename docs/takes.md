@@ -1,0 +1,40 @@
+# Takes
+
+A take is a script that Reelterm performs in a real terminal. The programs are real and so is everything they print. Only the typist isn't. Use one when a demo has to be recorded again every time the product changes.
+
+```
+# hello.take
+size 80x20
+run ls
+wait 1
+type git st
+key tab
+key enter
+mark status
+wait 1
+```
+
+```sh
+reelterm record hello.cast --take hello.take
+```
+
+The typing has a human rhythm, and the same take always has the same one.
+
+| | |
+|---|---|
+| `size 90x26` | The terminal. Comes before anything runs. |
+| `shell bash --norc` | What to run in it. The default is `bash` without your settings. |
+| `env NAME=value` | Adds a variable. |
+| `run cargo test` | Types a line and presses enter. |
+| `type git st` | Types without pressing enter. |
+| `key tab` | Presses a key: `enter`, `tab`, `esc`, `up`, `pagedown`, `ctrl-c`, `alt-b` and so on. `key down 3` repeats it. |
+| `wait 1.5` | Waits, in seconds. |
+| `until 12 passed` | Waits until this pattern appears in what was printed since the last key. Gives up after 60 seconds. |
+| `mark fixed` | Names this moment, for [cuts](cuts.md) and `--from`. |
+| `pace 1.4` | Types this much faster from here on. |
+
+Use `until` after anything that takes time, and `wait` for how long the viewer needs to read it. A take that waits for output doesn't break on a slower machine.
+
+A take starts with only `PATH`, `HOME`, `LANG` and terminal variables from your environment, so your prompt, aliases and tokens stay out of it. Commands still run as you, on your machine, so read a take before you perform someone else's.
+
+[`demo/demo.take`](../demo/demo.take) is the one behind the README's video.
