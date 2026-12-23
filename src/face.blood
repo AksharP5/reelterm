@@ -35,13 +35,8 @@ priv fn read_font(from: Found) -> Font needs { std.sys.Fs } fails { Fault } {
 /// The installed typeface of a family in one style. fontconfig answers with the nearest it has, so
 /// one already in `used` means the family lacks that style.
 priv fn find_style(name: str, bold: bool, italic: bool, mut used: Vec<Found>) -> Option<Font> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
-    let style = match (bold, italic) {
-        (false, false) => "Regular"
-        (true, false) => "bold"
-        (false, true) => "italic"
-        (true, true) => "bold:italic"
-    }
-    let found = if ask_fontconfig("fc-match", "$name:style=$style") is .Some(answers) {
+    let style = "${if bold { "bold" } else { "regular" }}:${if italic { "italic" } else { "roman" }}"
+    let found = if ask_fontconfig("fc-match", "$name:$style") is .Some(answers) {
         // It always answers something, so make sure it is the family that was asked for.
         if !answers[0].1.contains(std.text.lower(name)) { return .None }
         answers[0].0.clone()
