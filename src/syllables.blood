@@ -1,0 +1,112 @@
+/// The syllables of Sinhala, Tibetan, Burmese and Khmer. Their letters stack as those of India do,
+/// but in an order that the script settles and not the font.
+namespace reelterm
+
+priv const MYANMAR_ASAT: u32 = 0x103a
+priv const MYANMAR_MEDIAL_RA: u32 = 0x103c
+priv const KHMER_RA: u32 = 0x179a
+
+/// What the characters of these scripts do in a syllable, as first and last. The rest stand alone.
+priv const ROLES_BEYOND_INDIA: [(u32, u32, Role); 38] = [
+    (0xd81, 0xd83, .Sign), (0xd85, 0xdc6, .Consonant), (0xdca, 0xdca, .Halant), (0xdcf, 0xdd8, .Sign), (0xdd9, 0xdd9, .Left)
+    (0xdda, 0xdda, .Sign), (0xddb, 0xddb, .Left), (0xddc, 0xddf, .Sign), (0xdf2, 0xdf3, .Sign)
+    (0xf18, 0xf19, .Sign), (0xf35, 0xf35, .Sign), (0xf37, 0xf37, .Sign), (0xf39, 0xf39, .Sign), (0xf3e, 0xf3f, .Sign), (0xf40, 0xf6c, .Consonant)
+    (0xf71, 0xf84, .Sign), (0xf86, 0xf87, .Sign), (0xf88, 0xf8c, .Consonant), (0xf8d, 0xfbc, .Sign), (0xfc6, 0xfc6, .Sign)
+    (0x1000, 0x102a, .Consonant), (0x1031, 0x1031, .Left), (0x1039, 0x1039, .Halant), (0x102b, 0x103e, .Sign), (0x103f, 0x103f, .Consonant)
+    (0x1050, 0x1055, .Consonant), (0x105a, 0x105d, .Consonant), (0x1061, 0x1061, .Consonant), (0x1065, 0x1066, .Consonant)
+    (0x106e, 0x1070, .Consonant), (0x1075, 0x1081, .Consonant), (0x1084, 0x1084, .Left), (0x108e, 0x108e, .Consonant)
+    (0x1056, 0x108f, .Sign), (0x109a, 0x109d, .Sign)
+    (0x1780, 0x17b3, .Consonant), (0x17d2, 0x17d2, .Halant), (0x17c1, 0x17c3, .Left)
+]
+
+priv fn role_beyond_india(cp: u32) -> Role {
+    for (first, last, role) in ROLES_BEYOND_INDIA { if cp >= first && cp <= last { return role } }
+    if cp >= 0x17b4 && cp <= 0x17d3 || cp == 0x17dd { .Sign } else { .Other }
+}
+
+/// Where the syllable that starts at `from` ends: before the next consonant that no halant ties to it.
+priv fn syllable_end_beyond_india(run: [Glyph], from: u64, kind: ScriptKind) -> u64 {
+    if run[from].role is .Other { return from + 1 }
+    let vowel = false
+    for i in from + 1..run.len() {
+        let role = run[i].role
+        if role is .Other { return i }
+        if role is .Consonant {
+            let tied = run[i - 1].role is .Halant || kind is .Universal && i > from + 1 && run[i - 1].role is .Joiner && run[i - 2].role is .Halant
+            if !tied || vowel && kind is .Universal { return i }
+        }
+        if role is .Sign | .Left { vowel = true }
+    }
+    run.len()
+}
+
+/// Moves a glyph in front of the one at `to`.
+priv fn move_back(mut run: Vec<Glyph>, from: u64, to: u64) {
+    if from > to { std.slice.rotate(mut run, to, from, from + 1) }
+}
+
+pub fn Font.stack_khmer(f: Font, mut run: Vec<Glyph>, tags: [[u8; 4]], chars: [u32]) {
+    let below: u64 = 0
+    for i in 1..run.len() {
+        run[i].takes = run[i].takes | TAKES_AFTER
+        if run[i].role is .Left { move_back(mut run, i, 0) }
+        if !(run[i].role is .Halant) || below > 2 || i + 1 >= run.len() { continue }
+        below += 1
+        if chars[run[i + 1].from] != KHMER_RA { continue }
+        // A Ra under another letter is drawn around its left side.
+        for k in i..i + 2 { run[k].takes = run[k].takes | TAKES_AFTER | TAKES_LEFT }
+        for k in i + 2..run.len() { run[k].takes = run[k].takes | TAKES_REPH }
+        std.slice.rotate(mut run, 0, i, i + 2)
+        below = 3
+    }
+    f.joiner.join(f.data, tags, [
+        (b"locl", EVERYWHERE), (b"ccmp", EVERYWHERE), (b"pref", TAKES_LEFT), (b"blwf", TAKES_AFTER), (b"abvf", TAKES_AFTER), (b"pstf", TAKES_AFTER)
+        (b"cfar", TAKES_REPH)
+    ], mut run)
+}
+
+pub fn Font.stack_burmese(f: Font, mut run: Vec<Glyph>, tags: [[u8; 4]], chars: [u32]) {
+    f.joiner.join(f.data, tags, [(b"locl", EVERYWHERE), (b"ccmp", EVERYWHERE)], mut run)
+    // Fonts made for the old rules want the letters as they are typed.
+    if run.is_empty() || !f.joiner.knows(f.data, tags[..1]) { return }
+    let first = chars[run[0].from]
+    // A first Nga that is stacked is drawn above the rest.
+    let raised = run.len() > 3 && (first == 0x1004 || first == 0x101b || first == 0x105a) && chars[run[1].from] == MYANMAR_ASAT && run[2].role is .Halant
+    let base: u64 = if raised { 3 } else { 0 }
+    while base < run.len() && !(run[base].role is .Consonant) { base += 1 }
+    let place = AFTER_BASE
+    for i in 0..run.len() {
+        let cp = chars[run[i].from]
+        let lower = cp == 0x102f || cp == 0x1030 || cp == 0x1058 || cp == 0x1059
+        let dot = cp == 0x1032 || cp == 0x1036
+        run[i].place = if raised && i < 3 { AFTER_BASE } else if i < base { HALVES } else if i == base { BASE } else if cp == MYANMAR_MEDIAL_RA { HALVES } else if run[i].role is .Left { BEFORE } else {
+            if place == AFTER_BASE && lower { place = BELOW } else if place == BELOW && !lower && !dot { place = AFTER_BELOW }
+            if place == BELOW && dot { BEFORE_BELOW } else { place }
+        }
+    }
+    run.sort_by_key { g => g.place }
+    for feature in [b"rphf", b"pref", b"blwf", b"pstf"] { f.joiner.join(f.data, tags, [(feature, EVERYWHERE)], mut run) }
+}
+
+pub fn Font.stack_universal(f: Font, mut run: Vec<Glyph>, tags: [[u8; 4]]) {
+    f.joiner.join(f.data, tags, [(b"locl", EVERYWHERE), (b"ccmp", EVERYWHERE), (b"nukt", EVERYWHERE), (b"akhn", EVERYWHERE)], mut run)
+    if run.is_empty() { return }
+    for i in 0..std.num.min(run.len(), 3) { run[i].takes = run[i].takes | TAKES_REPH }
+    let first = run[0].id
+    f.joiner.join(f.data, tags, [(b"rphf", TAKES_REPH)], mut run)
+    let hooked = !run.is_empty() && run[0].id != first
+    f.joiner.join(f.data, tags, [(b"pref", EVERYWHERE)], mut run)
+    f.joiner.join(f.data, tags, [
+        (b"rkrf", EVERYWHERE), (b"abvf", EVERYWHERE), (b"blwf", EVERYWHERE), (b"half", EVERYWHERE), (b"pstf", EVERYWHERE), (b"vatu", EVERYWHERE), (b"cjct", EVERYWHERE)
+    ], mut run)
+    if hooked && run.len() > 1 {
+        // The hook of a first Ra goes to the end of the letters.
+        let to: u64 = 1
+        while to < run.len() && !(run[to].role is .Sign | .Left) && !is_bare_halant(run[to]) { to += 1 }
+        move_glyph(mut run, 0, to - 1)
+    }
+    let to: u64 = 0
+    for i in 0..run.len() {
+        if is_bare_halant(run[i]) { to = i + 1 } else if run[i].role is .Left { move_back(mut run, i, to) }
+    }
+}

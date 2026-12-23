@@ -33,7 +33,7 @@ pub struct Atlas {
     priv glyphs: Map<u64, u32>
     priv cells: Map<str, u32>
     priv runs: Map<str, Vec<u32>>
-    priv words: Map<str, Vec<u32>>
+    priv words: Map<str, Word>
     /// The ASCII characters where the face may join text.
     priv joins: Vec<bool>
 }
@@ -218,13 +218,16 @@ pub fn Atlas.join(mut a: Atlas, face: Face, run: [u32], bold: bool, italic: bool
     out
 }
 
-/// Draws a word of a script whose letters join over the cells it was typed in, one slot for each
-/// from the left, so that every cell keeps its own colors.
-pub fn Atlas.word(mut a: Atlas, face: Face, script: Script, text: str, bold: bool, italic: bool, cells: u64) -> Vec<u32> {
-    let key = "$cells$bold$italic$text"
+/// A word drawn over the cells it was typed in: one slot for each from the left, so that every cell
+/// keeps its own colors. Then how far it reaches below its row, and how far it could be raised.
+pub struct Word { pub slots: Vec<u32>, pub below: i64, pub above: i64 }
+
+/// Draws a word of a script whose letters join, `lift` higher than it should stand.
+pub fn Atlas.word(mut a: Atlas, face: Face, script: Script, text: str, bold: bool, italic: bool, cells: u64, lift: i64) -> Word {
+    let key = "$cells$bold$italic$lift $text"
     if a.words.lookup(key) is .Some(known) { return known }
     let chars = chars_of(text)
-    let out: Vec<u32> = Vec.filled(cells, 0)
+    let out = Word { slots: Vec.filled(cells, 0), below: 0, above: 0 }
     let pick = face.pick_word(chars, script, bold, italic)
     if face.font(pick.font) is .Some(font) {
         let laid = font.word(chars, script)
@@ -239,14 +242,14 @@ pub fn Atlas.word(mut a: Atlas, face: Face, script: Script, text: str, bold: boo
             shear: if pick.slant { SLANT } else { 0.0 }
             embolden: if pick.embolden { STROKE * a.scale } else { 0.0 }
         })
-        // Many of these letters hang lower than a Latin font leaves room for.
-        let below = whole.top + whole.h.to_i64() - a.cell_h.to_i64()
-        if below > 0 && whole.top > 0 { whole.top -= std.num.min(below, whole.top) }
+        out.below = whole.top + whole.h.to_i64() - a.cell_h.to_i64()
+        out.above = whole.top
+        whole.top -= lift
         for i in 0..cells {
             let x = (i * a.cell_w).to_i64()
             let from = if i == 0 { 0 } else { x - whole.left }
             let to = if i + 1 == cells { whole.w.to_i64() } else { x + a.cell_w.to_i64() - whole.left }
-            out[i] = a.keep(whole.columns(from, to, x))
+            out.slots[i] = a.keep(whole.columns(from, to, x))
         }
     }
     if a.words.len() >= RUNS_KEPT { a.words.clear() }

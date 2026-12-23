@@ -324,7 +324,7 @@ priv fn first_of(text: str) -> u32 {
 /// Whether the cell that starts with `cp` is drawn as part of a word, by `write_words`.
 priv fn Stage.leaves_to_words(mut s: Stage, cp: u32) -> bool {
     // No other blocks have such letters.
-    if cp < 0x590 || cp > 0xd7f && cp < 0xfb1d || cp > 0xfefc && cp < 0x10800 || cp >= 0x1f000 { return false }
+    if cp < 0x590 || cp > 0x109f && cp < 0x1780 || cp > 0x17ff && cp < 0xfb1d || cp > 0xfefc && cp < 0x10800 || cp >= 0x1f000 { return false }
     let joins = script_of(cp).is_some()
     if joins || is_backwards(cp) { s.words = true }
     joins
@@ -351,6 +351,27 @@ priv fn Stage.write_words(mut s: Stage, t: vt.Terminal, row: u64) {
         })
     }
     let runs = runs_of(chars)
+    // Many of these letters hang lower than a Latin font leaves room for, so the words of a row are
+    // raised together until the lowest fits, or the highest is at the top.
+    let (below, above) = s.write_words_raised(t, row, chars, runs, 0)
+    let lift = std.num.min(below, above)
+    if lift > 0 { let _ = s.write_words_raised(t, row, chars, runs, lift) }
+    if !runs.contains(BACKWARDS) { return }
+    let order = drawing_order(runs)
+    // A wide character keeps its left half on the left.
+    for i in 1..order.len() { if order[i] + 1 == order[i - 1] && t.cell(row, order[i - 1]).width() is .WideTail { order.swap(i - 1, i) } }
+    let (fresh, line) = (s.fresh.clone(), s.line.clone())
+    for i in 0..order.len() {
+        s.fresh[i] = fresh[order[i]]
+        s.line[i] = if runs[order[i]] == BACKWARDS { 0 } else { line[order[i]] }
+    }
+}
+
+/// Draws the words in a row `lift` higher than they should stand. Answers how far below the row
+/// the lowest of them reaches, and how far they could all be raised.
+priv fn Stage.write_words_raised(mut s: Stage, t: vt.Terminal, row: u64, chars: [u32], runs: [u8], lift: i64) -> (i64, i64) {
+    let below: i64 = 0
+    let above = s.atlas.cell_h.to_i64()
     let from: u64 = 0
     while from < s.cols {
         let at = from
@@ -369,18 +390,12 @@ priv fn Stage.write_words(mut s: Stage, t: vt.Terminal, row: u64) {
         }
         let text = ""
         for col in at..from { if !(t.cell(row, col).width() is .WideTail) { push_cell(mut text, t, row, col) } }
-        let slots = s.atlas.word(s.look.face, script, text, style & BOLD != 0, style & ITALIC != 0, from - at)
-        for i in 0..slots.len() { s.fresh[if script.kind is .Joined { from - 1 - i } else { at + i }].glyph = slots[i] }
+        let word = s.atlas.word(s.look.face, script, text, style & BOLD != 0, style & ITALIC != 0, from - at, lift)
+        for i in 0..word.slots.len() { s.fresh[if script.kind is .Joined { from - 1 - i } else { at + i }].glyph = word.slots[i] }
+        below = std.num.max(below, word.below)
+        above = std.num.min(above, word.above)
     }
-    if !runs.contains(BACKWARDS) { return }
-    let order = drawing_order(runs)
-    // A wide character keeps its left half on the left.
-    for i in 1..order.len() { if order[i] + 1 == order[i - 1] && t.cell(row, order[i - 1]).width() is .WideTail { order.swap(i - 1, i) } }
-    let (fresh, line) = (s.fresh.clone(), s.line.clone())
-    for i in 0..order.len() {
-        s.fresh[i] = fresh[order[i]]
-        s.line[i] = if runs[order[i]] == BACKWARDS { 0 } else { line[order[i]] }
-    }
+    (below, above)
 }
 
 /// Joins what the font joins in the row held by `line` and `fresh`. A run ends where the style
