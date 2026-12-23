@@ -6,10 +6,11 @@ namespace reelterm
 pub struct Found { pub path: str, pub index: u64 }
 
 /// Checked before the rest, in this order, for a character the chosen font lacks.
-priv const FAVORITES: [str; 9] = [
+priv const FAVORITES: [str; 10] = [
     "Apple Color Emoji.ttc"
     "Menlo.ttc"
     "Apple Symbols.ttf"
+    "SFArabic.ttf"
     "Arial Unicode.ttf"
     "seguiemj.ttf"
     "consola.ttf"
@@ -104,13 +105,20 @@ pub fn find_installed(family: str, bold: bool, italic: bool) -> Option<Found> ne
     best
 }
 
-/// Up to six installed typefaces of ordinary weight that have `cp`.
+/// Up to six installed typefaces of ordinary weight that have `cp`. If its letters join, the ones
+/// that know how come first.
 pub fn installed_with(cp: u32) -> Vec<Found> needs { std.sys.Env, std.sys.Fs } {
     let found: Vec<Found> = []
+    let others: Vec<Found> = []
+    let script = script_of(cp)
     each_installed { path, d, dir, index =>
         let weight = u16_at(d, table(d, dir, b"OS/2") + 4)
-        if index == 0 && weight >= 350 && weight <= 500 && (Letters.find(d, table(d, dir, b"cmap"))).glyph(d, cp) != 0 { found.push(Found { path: path.clone(), index }) }
+        if index == 0 && weight >= 350 && weight <= 500 && (Letters.find(d, table(d, dir, b"cmap"))).glyph(d, cp) != 0 {
+            let joins = if script is .Some(s) { Joiner { gsub: table(d, dir, b"GSUB"), gpos: 0, gdef: 0 }.knows(d, s.tags[..1]) } else { true }
+            if joins { found.push(Found { path: path.clone(), index }) } else { others.push(Found { path: path.clone(), index }) }
+        }
         found.len() == 6
     }
+    for other in others { if found.len() < 6 { found.push(other.clone()) } }
     found
 }

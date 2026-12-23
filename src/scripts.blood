@@ -114,7 +114,7 @@ priv fn Font.joined_word(f: Font, chars: [u32], tags: [[u8; 4]]) -> Laid {
         if run[i].kind == 3 { continue }
         let connects = cp == TATWEEL || cp == ZERO_WIDTH_JOINER
         let forward = connects || !ends_stroke(cp) && f.has_form(tags, b"init", run[i])
-        let back = forward || cp != ZERO_WIDTH_NON_JOINER && f.has_form(tags, b"fina", run[i])
+        let back = forward || cp != ZERO_WIDTH_NON_JOINER && (ends_stroke(cp) || f.has_form(tags, b"fina", run[i]))
         run[i].takes = EVERYWHERE | ALONE
         if reaches && back {
             run[i].takes = EVERYWHERE | LAST

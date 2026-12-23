@@ -105,16 +105,29 @@ priv fn Face.pick(f: Face, cp: u32, bold: bool, italic: bool) -> Option<Pick> {
     .None
 }
 
-/// The first font that has every letter of a word and knows how its script joins them, else the
-/// one for its first letter.
+/// Whether some font in the face has `cp` and the current rules for its script.
+pub fn Face.joins_letters(f: Face, cp: u32, script: Script) -> bool {
+    for i in 0..4 + f.fallbacks.len() {
+        if f.font(i) is .Some(font) && font.glyph(cp) != 0 && font.joiner.knows(font.bytes(), script.tags[..1]) { return true }
+    }
+    false
+}
+
+/// The first font that has every letter of a word and joins them by the current rules for the
+/// script, else by the old ones, else one that only has them all.
 priv fn Face.pick_word(f: Face, chars: [u32], script: Script, bold: bool, italic: bool) -> Pick {
+    let best = f.pick(chars[0], bold, italic) ?? Pick { font: 0, glyph: 0, embolden: false, slant: false }
+    let known: u64 = 0
     for i in 0..4 + f.fallbacks.len() {
         let .Some(font) = f.font(i) else { continue }
         if i > 0 && i < 4 && i != (if bold { 1 } else { 0 }) + (if italic { 2 } else { 0 }) { continue }
-        if !font.joiner.knows(font.bytes(), script.tags) || !chars.all({ cp => cp == ZERO_WIDTH_JOINER || cp == ZERO_WIDTH_NON_JOINER || font.glyph(cp) != 0 }) { continue }
-        return Pick { font: i, glyph: 0, embolden: bold && i & 5 != 1, slant: italic && (i > 3 || i < 2) }
+        if !chars.all({ cp => cp == ZERO_WIDTH_JOINER || cp == ZERO_WIDTH_NON_JOINER || font.glyph(cp) != 0 }) { continue }
+        let knows: u64 = if font.joiner.knows(font.bytes(), script.tags[..1]) { 3 } else if font.joiner.knows(font.bytes(), script.tags) { 2 } else { 1 }
+        if knows <= known { continue }
+        known = knows
+        best = Pick { font: i, glyph: 0, embolden: bold && i & 5 != 1, slant: italic && (i > 3 || i < 2) }
     }
-    f.pick(chars[0], bold, italic) ?? Pick { font: 0, glyph: 0, embolden: false, slant: false }
+    best
 }
 
 /// The color picture for `cp`, if some font has one.
