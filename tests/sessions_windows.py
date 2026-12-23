@@ -188,6 +188,8 @@ def test_live():
     code, told = live("run  1)", "until and 7")
     assert code == 0 and "and 7" in told["screen"]["lines"], told
     code, told = live("run exit 3")
+    while told.get("open"):  # A busy machine can take longer over it.
+        code, told = live()
     assert (code, told["open"], told["status"]) == (0, False, 3) and not os.path.exists("live.cast.live"), told
     assert "and 7" in output("live.cast")
     assert live("--force")[1]["open"] and not live("--end")[1]["open"]

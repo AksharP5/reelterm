@@ -19,8 +19,8 @@ priv struct Said { id: u64, error: Option<str>, open: bool, status: Option<u64> 
 /// How long a session is kept for a next call.
 priv const ABANDONED: u64 = 1800 * SECOND
 /// How long a program may be silent before its screen is taken to be finished, and how long to
-/// wait for that.
-priv const QUIET: u64 = 150 * MILLI
+/// wait for that. PowerShell is silent for a good part of this before it exits.
+priv const QUIET: u64 = 400 * MILLI
 priv const RESTLESS: u64 = 2 * SECOND
 /// How long the host may take to start.
 priv const START: u64 = 10 * SECOND
