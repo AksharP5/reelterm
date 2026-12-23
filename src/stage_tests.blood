@@ -61,3 +61,32 @@ test "the window takes the background of the program that fills it, and gives it
         assert stage.planes[margin] == was
     }
 }
+
+/// How far the first cell's text is from its background, in the green of a still, after `text` is printed.
+fn stands_out(theme: str, text: str) -> u64 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Fault } {
+    let stage = Stage.new(Look { theme: load_theme(theme)?, face: load_face("plex")?, title: "" }, .Rgb, 640, 360, 1.0, 20, 5)
+    let t = vt.Terminal.new(5, 20)
+    t.feed_str("\x1b[?25l$text")
+    stage.show(t, [], false)
+    let low: u8 = 255
+    let high: u8 = 0
+    for y in 0..stage.atlas.cell_h {
+        for x in 0..stage.atlas.cell_w {
+            let v = stage.planes[(stage.height + stage.grid_y + y) * stage.width + stage.grid_x + x]
+            low = std.num.min(low, v)
+            high = std.num.max(high, v)
+        }
+    }
+    (high - low).to_u64()
+}
+
+test "text can be read on any theme, and what is faint or hidden on purpose stays so" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        // Near white on a light theme, and a program's own text on the theme's blue.
+        assert stands_out("paper", "\x1b[38;2;248;248;242mH")? > 100
+        for theme in theme_names() { assert stands_out(theme, "\x1b[44mH")? > 70 }
+        assert stands_out("ember", "\x1b[38;2;70;66;64mH")? < 100
+        assert stands_out("ember", "\x1b[38;2;40;40;40;48;2;44;44;44mH")? < 10
+        assert stands_out("ember", "\x1b[31;41mH")? == 0
+    }
+}

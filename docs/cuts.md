@@ -75,4 +75,4 @@ palette = [                           # ANSI colors 0 to 15
 ]
 ```
 
-In a light theme, make color 0 a shade just darker than the background. Programs use "black" to tint a line, and a real black there hides the text on it.
+In a light theme, make color 0 a shade just darker than the background. Programs use "black" to tint a line, and a real black there looks like a bar across the page. Text that would be hard to read on its background is drawn darker or lighter, whatever the theme says.
