@@ -45,6 +45,8 @@ pub struct Stage {
     /// Top left of the grid, in stage pixels.
     pub grid_x: u64
     pub grid_y: u64
+    /// The window's top left corner and size, in stage pixels.
+    pub window: (u64, u64, u64, u64)
     priv look: Look
     /// The color of the window around the grid.
     priv body: Ink
@@ -96,7 +98,7 @@ pub fn Stage.new(move look: Look, space: Space, frame_w: u64, frame_h: u64, clos
     }
     palette.base_fg = vt.Rgb.new(theme.foreground.r, theme.foreground.g, theme.foreground.b)
     palette.base_bg = vt.Rgb.new(theme.background.r, theme.background.g, theme.background.b)
-    Stage {
+    let stage = Stage {
         space
         width
         height
@@ -108,6 +110,7 @@ pub fn Stage.new(move look: Look, space: Space, frame_w: u64, frame_h: u64, clos
         rows: 0
         grid_x: 0
         grid_y: 0
+        window: (0, 0, 0, 0)
         palette
         body: theme.background.ink(space)
         look: move look
@@ -121,12 +124,14 @@ pub fn Stage.new(move look: Look, space: Space, frame_w: u64, frame_h: u64, clos
         pictures: []
         changed: (0, height)
     }
+    stage.place(cols, rows)
+    stage
 }
 
 priv fn Stage.ink(s: Stage, c: Rgb) -> Ink { c.ink(s.space) }
 
-/// Centers a window for a grid of this size in the scene. Answers the window's corner and size.
-pub fn Stage.place(mut s: Stage, cols: u64, rows: u64) -> (u64, u64, u64, u64) {
+/// Centers a window for a grid of this size in the scene.
+priv fn Stage.place(mut s: Stage, cols: u64, rows: u64) {
     let size = s.atlas.cell_w.to_f32() / s.look.face.cell_shape().0
     let pad = (size * PAD + 0.5).to_u64()
     let titled: u64 = if s.look.title.is_empty() { 0 } else { s.atlas.cell_h }
@@ -136,14 +141,15 @@ pub fn Stage.place(mut s: Stage, cols: u64, rows: u64) -> (u64, u64, u64, u64) {
     let win_y = s.height.saturating_sub(win_h) / 2
     s.grid_x = win_x + pad
     s.grid_y = win_y + pad + titled
-    (win_x, win_y, win_w, win_h)
+    s.window = (win_x, win_y, win_w, win_h)
 }
 
 /// Draws the backdrop, the window and its shadow for a grid of this size, and forgets every cell.
 priv fn Stage.dress(mut s: Stage, cols: u64, rows: u64) needs { std.tasks.Tasks } {
     s.cols = cols
     s.rows = rows
-    let (win_x, win_y, win_w, win_h) = s.place(cols, rows)
+    s.place(cols, rows)
+    let (win_x, win_y, win_w, win_h) = s.window
     let size = s.atlas.cell_w.to_f32() / s.look.face.cell_shape().0
     s.cells = Vec.filled(cols * rows, Paint { bg: s.body, ..s.blank() })
     s.keys = Vec.filled(rows, vt.RowKey.new(vt.RowId.new(0), vt.RowGen.new(0)))

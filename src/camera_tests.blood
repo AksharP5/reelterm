@@ -13,3 +13,30 @@ test "the camera shows all of an area, and lines from their start when they near
         assert stage.sees(close, Area { left: 0, ..question })
     }
 }
+
+test "the camera waits until output can be read, and goes nowhere it would leave at once" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let stage = Stage.new(Look { theme: load_theme("ember")?, face: load_face("plex")?, title: "" }, .Rgb, 1920, 1080, 1.6, 90, 26)
+        let output = Beat { at: 3 * SECOND, area: Area { left: 0, top: 0, right: 88, bottom: 24 } }
+        let typed = [Beat { at: 4 * SECOND + i * 100 * MILLI, area: Area { left: 0, top: 24, right: 10 + i, bottom: 25 } } for i in 0..40u64]
+        let beats: Vec<Beat> = [output]
+        for b in typed { beats.push(b) }
+        let close = direct(beats, stage, 9 * SECOND).find { shot => shot.zoom > 1.0 }.get()?
+        assert close.at >= output.at + 1500 * MILLI && close.at < 6 * SECOND
+        // A prompt that comes back just before the film ends.
+        for shot in direct([output, Beat { at: 5 * SECOND, area: typed[0].area }], stage, 5300 * MILLI) { assert shot.zoom == 1.0 }
+    }
+}
+
+test "a close-up is filled by the window, not by the backdrop beside it" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let stage = Stage.new(Look { theme: load_theme("ember")?, face: load_face("plex")?, title: "" }, .Rgb, 640, 360, 2.5, 90, 26)
+        let (x, y, w, h) = stage.window
+        let margin = (stage.grid_x - x).to_f32()
+        for area in [Area { left: 0, top: 0, right: 8, bottom: 1 }, Area { left: 82, top: 25, right: 90, bottom: 26 }] {
+            let v = stage.frame(Shot { at: 0, area: .Some(area), zoom: 2.5 })
+            assert v.x >= x.to_f32() - margin - 1.0 && v.x + 640.0 <= (x + w).to_f32() + margin + 1.0
+            assert v.y >= y.to_f32() - margin - 1.0 && v.y + 360.0 <= (y + h).to_f32() + margin + 1.0
+        }
+    }
+}

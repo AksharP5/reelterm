@@ -14,7 +14,7 @@
 
 Reelterm records what your terminal prints, with timing, in a small text file. The font, the theme, the camera and the resolution are all decided later, when you render. The video above is [one 10 KB recording](demo/demo.cast) with three looks, and Reelterm drew every frame. The [MP4](demo/demo.mp4) is sharper and has sound.
 
-- **A camera that follows the work.** It moves closer while you type and backs out when a whole screen changes. You don't place keyframes, but [you can](docs/cuts.md#shots).
+- **A camera that follows the work.** It moves closer while you type, backs out when a whole screen changes, and holds still while there is something to read. You don't place keyframes, but [you can](docs/cuts.md#shots).
 - **Any look, after the fact.** Six themes, two bundled fonts, any installed font, 720p to 4K, square and vertical.
 - **Text as your terminal draws it.** Ligatures, real italics, color emoji and accents, box drawing without gaps, and images and animations sent as Kitty graphics or Sixel. Arabic, Hebrew, Khmer, Burmese, Tibetan and the scripts of India and Sri Lanka come out joined, stacked and in the right order, even if your terminal garbles them.
 - **No dead air.** Pauses longer than a second become a second.

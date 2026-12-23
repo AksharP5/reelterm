@@ -43,8 +43,7 @@ pub struct Film {
     priv cursor_at: Option<u64>
 }
 
-/// How long the finished screen stays up, and how long before the end the camera is back out.
-pub const TAIL: u64 = 1800 * MILLI
+/// How long after the last thing happens the camera goes back out.
 priv const OUTRO: u64 = 300 * MILLI
 priv const WIPE: u64 = 1000 * MILLI
 /// A redraw can arrive in several writes. A frame waits for the rest if it is this close behind.
@@ -59,7 +58,6 @@ priv const CURSOR_LINGERS: u64 = 60 * MILLI
 pub fn Film.new(move reel: Reel, move look: Look, move cues: Vec<Cue>, shape: Shape, zoom: f32, move shots: Vec<Shot>, move veil: Veil) -> Film needs { std.tasks.Tasks } {
     let (cols, rows) = reel.max_size()
     let stage = Stage.new(move look, shape.space, shape.width, shape.height, zoom, cols, rows)
-    let _ = stage.place(cols, rows)
     let survey = Survey.of(reel)
     if shots.is_empty() { shots = direct(survey.beats, stage, reel.duration() + OUTRO) }
     let view = stage.frame(shots[0])
@@ -74,7 +72,7 @@ pub fn Film.new(move reel: Reel, move look: Look, move cues: Vec<Cue>, shape: Sh
         shape
         shots: move shots
         taps: survey.taps.clone()
-        frames: ((reel.duration() + TAIL) * shape.fps + SECOND - 1) / SECOND
+        frames: ((reel.duration() + reel.tail()) * shape.fps + SECOND - 1) / SECOND
         next: 0
         term: reel.terminal()
         playing: []
