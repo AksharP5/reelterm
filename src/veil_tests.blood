@@ -86,16 +86,41 @@ test "credentials of all kinds are hidden, and what looks like them is not" {
         "https://x7Kq2Lm9Pz4Rt6Vw@git.example/a"
         "https://ada:lovelace1815@git.example/a"
         "Authorization: Basic YWRhOmxvdmVsYWNl"
+        "redis://:lovelace1815@cache.example:6379/0"
+        "mysql --password 'hunter2-blue'"
+        "password=hunter2$$fleas"
+        "SECRET_KEY=hunter2-blue"
+        "vault login --secret-key hunter2-blue"
+        "API key: hunter2-blue"
+        "AWS Secret Access Key [None]: hunter2/blue"
+        "AccountKey=hunter2blue=="
+        "curl -u ada:lovelace1815 example.com"
+        "-----BEGIN PRIVATE${" KEY-----"} MIIEAbCdEfGhIjKlMnOpQrSt -----END PRIVATE KEY-----"
+        "\"private_key\": \"-----BEGIN PRIVATE${" KEY-----"}\\nMIIEAbCdEfGhIjKlMnOp\\nQrStUvAbCd==\\n-----END PRIVATE KEY-----\""
     ]
     for line in shown {
-        let screen = veiled(Reel { cols: 100, rows: 1, events: [Event { at: 0, what: .Output(line.clone()) }] }, [])?[0].clone()
+        let screen = veiled(Reel { cols: 100, rows: 2, events: [Event { at: 0, what: .Output(line.clone()) }] }, [])?[0].clone()
         for part in ["xb-", "AbCd", "aBcD", "hunter2", "dog", "fleas", "x7Kq", "lovelace", "YWRh"] { assert !screen.contains(part) }
         assert screen.contains("#")
     }
-    for line in ["tokens: 1234 in, 56 out", "git clone git@github.com:a/b", "a basic understanding", "sketch_of_a_long_function_name", "--token-file path/to/file", "password: "] {
-        let screen = veiled(Reel { cols: 100, rows: 1, events: [Event { at: 0, what: .Output(line.clone()) }] }, [])?[0].clone()
+    for line in ["tokens: 1234 in, 56 out", "git clone git@github.com:a/b", "a basic understanding", "sketch_of_a_long_function_name", "--token-file path/to/file", "password: ", "password=$$DB_PASSWORD", "http://localhost:5173/@vite/client", "docker run -u 1000:1000 app"] {
+        let screen = veiled(Reel { cols: 100, rows: 2, events: [Event { at: 0, what: .Output(line.clone()) }] }, [])?[0].clone()
         assert !screen.contains("#")
     }
+}
+
+test "a secret stays hidden when the start of it has left the screen" {
+    let key = [std.text.repeat("MIIE${i}aBcDeFgH", 4) for i in 10..60u64]
+    let body = std.text.join(key, "\r\n")
+    let secret = "gh${"p_x7Kq2Lm9Pz4Rt6Vw8Yb1Cd3Ef5"}"
+    // A key printed in one write, longer than the screen, then a token whose first row scrolls off.
+    let long = Reel { cols: 80, rows: 8, events: [Event { at: 0, what: .Output("-----BEGIN PRIVATE${" KEY-----"}\r\n$body\r\n") }] }
+    assert !veiled(long, [])?[0].contains("MIIE")
+    let tail = Reel { cols: 80, rows: 8, events: [Event { at: 0, what: .Output("$body\r\n-----END PRIVATE${" KEY-----"}\r\n") }] }
+    assert !veiled(tail, [])?[0].contains("MIIE")
+    let wrapped = Reel { cols: 20, rows: 3, events: [Event { at: 0, what: .Output("$secret\r\n") }, Event { at: 1, what: .Output("a\r\nb") }] }
+    let screens = veiled(wrapped, [])?
+    assert !screens[1].contains("Cd3") && screens[1].contains("a") && screens[1].contains("b")
 }
 
 /// Everything on screen at `until`: characters, colors and the cursor.
@@ -117,6 +142,7 @@ test "a rewritten recording shows the same screens and holds no secret anywhere"
         Event { at: 3, what: .Output("\x1b[2K\r\x1b[?25l日本 \x1b[7mrow\x1b[0m\r\none\r\ntwo\r\nthree\r\nfour") }
         Event { at: 4, what: .Resize { cols: 30, rows: 6 } }
         Event { at: 5, what: .Output("\x1b[?25h\r\nlast\x1b[4 q") }
+        Event { at: 6, what: .Output("\r\nthirty letters, a full row end\r") }
     ]
     let reel = Reel { cols: 40, rows: 4, title: secret.clone(), events: move events }
     let veil = Veil.new(true, [])?
@@ -124,5 +150,14 @@ test "a rewritten recording shows the same screens and holds no secret anywhere"
     let copy = veil.rewrite(reel)
     let bytes = copy.encode().to_str()?
     assert !bytes.contains("ghp_") && bytes.contains("TOKEN=")
-    for at in [1u64, 3, 4, 5] { assert picture(copy, at) == picture(reel, at) }
+    for at in [1u64, 3, 4, 5, 6] { assert picture(copy, at) == picture(reel, at) }
+}
+
+test "a pattern that matches anything still leaves a copy that passes its own search" {
+    let reel = Reel { cols: 40, rows: 2, events: [Event { at: 0, what: .Output("customer Ada Lovelace") }] }
+    let veil = Veil.new(true, ["(\\S+)"])?
+    veil.learn(reel)
+    let check = Veil.new(true, ["(\\S+)"])?
+    check.learn(veil.rewrite(reel))
+    assert veil.found() > 0 && check.found() == 0
 }

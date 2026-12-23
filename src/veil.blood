@@ -3,12 +3,15 @@
 /// a rule finds one anywhere in the recording, it is hidden everywhere, half-typed copies too.
 namespace reelterm
 
+/// What people call a secret.
+priv const NAMES: str = "password|passwd|passphrase|_pass|secret|credential|token|(?:access|account|api|auth|client|encryption|master|private|secret|signing)[ _-]?key(?:_base)?"
+
 /// One pattern. Where it has a group, only the group is secret.
-priv const RULES: [str; 14] = [
+priv const RULES: [str; 17] = [
     // Keys that say whose they are: AWS, then services with a prefix and a long random rest.
     "\\b(?:AKIA|ASIA)[0-9A-Z]{16}\\b"
-    // GitHub, GitLab, npm, PyPI, Docker, Hugging Face, Shopify, DigitalOcean, Linear, Notion, Supabase, Databricks.
-    "\\b(?:gh[pousr]_|github_pat_|glpat-|npm_|pypi-|dckr_pat_|hf_|shp(?:at|ca|pa|ss)_|do[opr]_v1_|lin_api_|ntn_|sbp_|dapi)[A-Za-z0-9_-]{16,}"
+    // GitHub, GitLab, npm, PyPI, Docker, Hugging Face, Shopify, DigitalOcean, Linear, Notion, Supabase, Databricks, Tailscale, Google sign-ins.
+    "\\b(?:gh[pousr]_|github_pat_|glpat-|npm_|pypi-|dckr_pat_|hf_|shp(?:at|ca|pa|ss)_|do[opr]_v1_|lin_api_|ntn_|sbp_|dapi|tskey-|GOCSPX-|ya29\\.)[A-Za-z0-9_-]{16,}"
     "\\b(?:xox[abeoprs]|xapp)-[A-Za-z0-9-]{10,}"
     "hooks\\.slack\\.com/services/([A-Za-z0-9/]{20,})"
     // Google, then OpenAI, Anthropic, Stripe, Groq, xAI and Perplexity, then SendGrid, age and Telegram.
@@ -17,14 +20,18 @@ priv const RULES: [str; 14] = [
     "\\b(?:SG\\.[A-Za-z0-9_-]{16,}\\.[A-Za-z0-9_-]{16,}|AGE-SECRET-KEY-1[A-Z0-9]{20,}|[0-9]{8,10}:[A-Za-z0-9_-]{35}\\b)"
     "\\beyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}"
     "(?i)(?:\\bbearer|authorization[\"']?:\\s*[\"']?basic)\\s+([A-Za-z0-9._~+/=-]{8,})"
-    // password=..., SOME_TOKEN=..., "api_key": "...", where only quotes can hold a space
-    "(?i)(?:password|passwd|passphrase|secret|token|api[_-]?key|access[_-]?key|private[_-]?key)[\"']?\\s*[=:]\\s*([^\\s\"'$█]{4,})"
-    "(?i)(?:password|passwd|passphrase|secret|token|api[_-]?key|access[_-]?key|private[_-]?key)[\"']?\\s*[=:]\\s*[\"']([^\"'$█]{4,})"
-    // --password hunter2
-    "(?i)--?[a-z-]*(?:password|passphrase|secret|token|api-?key)\\s+([^\\s\"'$█-][^\\s\"'$█]{3,})"
-    // https://user:password@host and https://token@host
-    "://[^/\\s:@]+:([^@\\s█]+)@"
+    // password=..., SOME_TOKEN=..., "api_key": "...", where only quotes can hold a space, and AWS's `Key [None]: `
+    "(?i)(?:$NAMES)[\"']?(?:\\s*\\[[^\\]]*\\])?\\s*[=:]\\s*([^\\s\"'$$█][^\\s\"'█]{3,})"
+    "(?i)(?:$NAMES)[\"']?\\s*[=:]\\s*[\"']([^\"'$$█][^\"'█]{3,})"
+    // --password hunter2, then curl's --user name:password
+    "(?i)--?[a-z-]*(?:$NAMES)\\s+([^\\s\"'$$█-][^\\s\"'█]{3,})"
+    "(?i)--?[a-z-]*(?:$NAMES)\\s+[\"']([^\"'$$█][^\"'█]{3,})"
+    "\\bcurl\\b.*\\s(?:-u|--user)[\\s=]*[\"']?[^\\s:\"']+:([^\\s\"'$$█][^\\s\"'█]{3,})"
+    // https://user:password@host, but not the port in http://localhost:5173/@vite, and https://token@host
+    "://[^/\\s:@]*:([0-9]*[^@\\s█/0-9][^@\\s█]*|[0-9]+)@"
     "://([^/:@\\s█]{16,})@"
+    // A private key on one line, as in JSON.
+    "PRIVATE KEY-----(?:\\\\n|\\s)*([A-Za-z0-9+/=]{16,}(?:(?:\\\\n|\\s)*[A-Za-z0-9+/=]+)*)"
 ]
 
 /// Matches shorter than this, or of nothing but letters, could be any word. They are only hidden
@@ -140,18 +147,56 @@ priv fn plain(text: str) -> bool {
     false
 }
 
-/// Whether `word`, seen after the first line of a private key, is part of that key. The end of a key may
-/// never show, so what follows it has to be told apart: a key is long runs of base64, and one short one.
-priv fn key_material(word: str, alone: bool) -> bool {
-    // Its last line can be any length, but not a plain word such as the name of a file.
-    let odd = distinct(word) || word.len() >= DISTINCT && word != std.text.lower(word) && word != std.text.upper(word)
-    if word.len() < KEY_RUN && !(alone && odd) { return false }
-    for i in 0..word.len() {
-        let b = word.byte(i)
+/// Whether a private key could have `run`, a piece of a line, in it. A key is long runs of base64, and one
+/// that can be any length but is `alone` on its line, and not a plain word such as the name of a file.
+priv fn key_material(run: str, alone: bool) -> bool {
+    if run.len() >= KEY_RUN { return true }
+    alone && (distinct(run) || run.len() >= DISTINCT && run != std.text.lower(run) && run != std.text.upper(run))
+}
+
+/// The pieces of `line` that a private key could be written in.
+priv fn key_runs(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let all = line.trim()
+    let from: u64 = 0
+    for i in 0..all.len() + 1 {
+        let b: u8 = if i < all.len() { all.byte(i) } else { ' ' }
         let letter = b | 32
-        if !(letter >= 'a' && letter <= 'z' || b >= '0' && b <= '9' || b == '+' || b == '/' || b == '=') { return false }
+        if letter >= 'a' && letter <= 'z' || b >= '0' && b <= '9' || b == '+' || b == '/' || b == '=' { continue }
+        if i > from && key_material(all[from..i], i - from == all.len()) { out.push(all[from..i].clone()) }
+        from = i + 1
     }
-    true
+    out
+}
+
+/// How many of the last lines of one write are read. What scrolled by before those was never on screen,
+/// nor near enough to it to have left the rest of a secret there.
+priv const READ_BACK: u64 = 200
+
+/// `text` in pieces small enough that nothing leaves a screen of `rows` by `cols` between two of them.
+priv fn screenfuls(text: str, rows: u64, cols: u64) -> Vec<str> {
+    let most = std.num.max(rows * cols / 2, 1)
+    if text.len() <= most { return [text.clone()] }
+    let from = text.len()
+    let lines: u64 = 0
+    while from > 0 && lines <= READ_BACK && text.len() - from < READ_BACK * cols {
+        from -= 1
+        if text.byte(from) == '\n' { lines += 1 }
+    }
+    from = text.floor_char_boundary(from)
+    let out: Vec<str> = if from > 0 { [text[..from].clone()] } else { [] }
+    lines = 0
+    for i in from..text.len() {
+        if text.byte(i) == '\n' { lines += 1 }
+        if i + 1 - from < most && lines < std.num.max(rows / 2, 1) { continue }
+        let to = text.floor_char_boundary(i + 1)
+        if to <= from { continue }
+        out.push(text[from..to].clone())
+        from = to
+        lines = 0
+    }
+    out.push(text[from..].clone())
+    out
 }
 
 /// Finds every secret `reel` ever shows, so that `masks` can hide them from their first letter.
@@ -160,26 +205,46 @@ pub fn Veil.learn(mut v: Veil, reel: Reel) {
     let t = reel.terminal()
     let known: Set<vt.RowKey> = Set.new()
     let in_key = false
+    // What could be a private key, if its last line comes next.
+    let above: Vec<str> = []
     let seen: Vec<Secret> = []
     for e in reel.events {
-        if e.what is .Mark(_) { continue }
-        e.what.play(mut t)
-        each_line(t, known) { line =>
-            if line.text.contains("PRIVATE KEY-----") { in_key = line.text.contains("BEGIN") } else if in_key {
-                let all = line.text.trim()
-                for word in all.split(" ") { if key_material(word, word.len() == all.len()) { note(mut seen, word.clone(), "", true) } }
-            }
-            for rule in v.rules {
-                for hit in rule.captures_all(line.text) {
-                    let span = hit.group(1) ?? hit.group(0) ?? (0u64, 0u64)
-                    if span.0 >= span.1 || plain(line.text[span.0..span.1]) { continue }
-                    let lead_from = line.text.floor_char_boundary(span.0.saturating_sub(LEAD_LEN))
-                    note(mut seen, line.text[span.0..span.1].clone(), line.text[lead_from..span.0].clone(), line.cursor != .Some(span.1))
+        let steps: Vec<What> = match e.what {
+            .Mark(_) => []
+            .Resize { cols, rows } => [.Resize { cols, rows }]
+            .Output(text) => [.Output(piece.clone()) for piece in screenfuls(text, t.rows(), t.cols())]
+        }
+        for step in steps {
+            step.play(mut t)
+            each_line(t, known) { line =>
+                let runs = key_runs(line.text)
+                if line.text.contains("PRIVATE KEY-----") {
+                    in_key = !line.text.contains("END")
+                    if !in_key { for run in above { note(mut seen, run.clone(), "", true) } }
+                    above.clear()
+                } else if in_key {
+                    for run in runs { note(mut seen, run.clone(), "", true) }
+                } else if runs.is_empty() {
+                    // Neither a blank line nor one that is still being written ends it.
+                    if line.cursor.is_none() && !line.text.is_empty() { above.clear() }
+                } else {
+                    for run in runs { above.push(run.clone()) }
+                    while above.len() > READ_BACK { let _ = above.try_remove(0) }
+                }
+                for rule in v.rules {
+                    for hit in rule.captures_all(line.text) {
+                        let span = hit.group(1) ?? hit.group(0) ?? (0u64, 0u64)
+                        let found = line.text[span.0..span.1].clone()
+                        // Blocks stand where a secret was already hidden.
+                        if found.trim_matches("█ ").is_empty() || plain(found) { continue }
+                        let lead_from = line.text.floor_char_boundary(span.0.saturating_sub(LEAD_LEN))
+                        note(mut seen, move found, line.text[lead_from..span.0].clone(), line.cursor != .Some(span.1))
+                    }
                 }
             }
+            known = Set.new()
+            for row in 0..t.rows() { known.insert(t.row_key(row)) }
         }
-        known = Set.new()
-        for row in 0..t.rows() { known.insert(t.row_key(row)) }
     }
     // A typed secret is found once per letter; only the finished one counts.
     for s in seen {
@@ -196,6 +261,23 @@ pub fn Veil.gives_away(v: Veil, text: str) -> bool {
     false
 }
 
+/// How much of `secret` stands in `text` at `at`.
+priv fn shared(text: [u8], at: u64, secret: [u8]) -> u64 {
+    let n: u64 = 0
+    while n < secret.len() && at + n < text.len() && text[at + n] == secret[n] { n += 1 }
+    n
+}
+
+/// How much of `text` at `at` is the rest of `secret`, whose start is above the screen or left of it.
+priv fn remainder(text: [u8], at: u64, secret: [u8], top: bool) -> u64 {
+    let most: u64 = 0
+    for from in 1..secret.len() {
+        let n = shared(text, at, secret[from..])
+        if n >= TELLING || top && n >= 3 && from + n == secret.len() { most = std.num.max(most, n) }
+    }
+    most
+}
+
 /// Which cells of `t` to hide, row by row; empty when there is nothing to hide.
 pub fn Veil.masks(v: Veil, t: vt.Terminal) -> Vec<bool> {
     if v.secrets.is_empty() { return [] }
@@ -206,19 +288,24 @@ pub fn Veil.masks(v: Veil, t: vt.Terminal) -> Vec<bool> {
             let secret: [u8] = s.text
             let known = distinct(s.text)
             for i in 0..text.len() {
-                if text[i] != secret[0] { continue }
-                let k: u64 = 0
-                while k < secret.len() && i + k < text.len() && text[i + k] == secret[k] { k += 1 }
+                let k = shared(text, i, secret)
                 let led = false
-                for l in s.leads {
-                    let lead: [u8] = l
-                    if i >= lead.len() && text[i - lead.len()..i] == lead && (i == 0 || !lead.is_empty()) { led = true }
+                if k > 0 {
+                    for l in s.leads {
+                        let lead: [u8] = l
+                        if i >= lead.len() && text[i - lead.len()..i] == lead && (i == 0 || !lead.is_empty()) { led = true }
+                    }
                 }
                 let stops = i + k == text.len() || line.cursor == .Some(i + k)
-                let hide = if !known { led && (stops || k == secret.len()) } else {
+                let hide = k > 0 && if !known { led && (stops || k == secret.len()) } else {
                     k == secret.len() || k >= TELLING || (stops && (led || k >= 3))
                 }
-                if !hide { continue }
+                if !hide {
+                    // Past a space or a border, where a program that scrolls sideways cuts its lines.
+                    if !known || !(i == 0 || text[i - 1] == ' ' || text[i - 1] >= 128) { continue }
+                    k = remainder(text, i, secret, line.cells[i] == 0)
+                    if k == 0 { continue }
+                }
                 for b in i..i + k {
                     let cell = line.cells[b].to_u64()
                     out[cell] = true

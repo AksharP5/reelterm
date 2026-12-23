@@ -358,11 +358,11 @@ priv fn shown(reel: Reel, veil: Veil, when: u64) -> Shown {
 
 priv fn do_screen(file: str, at: Option<str>, s: Settings, json: bool) needs { std.sys.Fs, std.sys.Stdio } fails { Fault } {
     let cut = s.read_cut()?
-    let reel = load_part(file, s, cut)?
+    let Part { reel, veil } = load_part(file, s, cut)?
     let when = if at is .Some(text) { Moment.parse(text).find(reel)? } else { reel.duration() }
     let end = reel.duration() + TAIL
     if when > end { fail Fault { msg: "the film is ${seconds(end)} s long" } }
-    let found = shown(reel, s.veil(cut, reel)?, when)
+    let found = shown(reel, veil, when)
     print(if json { std.json.encode(found) } else { screen_text(found.lines) })
 }
 
@@ -404,9 +404,8 @@ priv fn do_redact(file: str, output: Option<str>, patterns: [str], json: bool) n
 priv fn do_info(file: str, s: Settings, json: bool) needs { std.sys.Fs, std.sys.Stdio } fails { Fault } {
     let recorded = load(file)?.duration()
     let cut = s.read_cut()?
-    let reel = load_part(file, s, cut)?
+    let Part { reel, veil } = load_part(file, s, cut)?
     let (columns, rows) = reel.max_size()
-    let veil = s.veil(cut, reel)?
     let d = Described {
         title: if veil.gives_away(reel.title) { "" } else { reel.title.clone() }
         columns

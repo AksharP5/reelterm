@@ -104,7 +104,7 @@ pub fn Veil.rewrite(v: Veil, reel: Reel) -> Reel {
         for row in 0..rows {
             let line = row_bytes(t, row, masks)
             if line == drawn[row] { continue }
-            out.push("\x1b[${row + 1};1H$line\x1b[0m\x1b[K")
+            out.push("\x1b[${row + 1};1H\x1b[0m\x1b[K$line\x1b[0m")
             drawn[row] = move line
         }
         let at = t.cursor()
