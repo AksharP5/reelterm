@@ -1,0 +1,295 @@
+/// Shaping: the part of a font that joins characters. It turns `!=` into one sign, a family of
+/// emoji into one picture, and tells an accent where to sit. Like the rest of the font code it
+/// reads bounds-checked, so a damaged table joins nothing.
+namespace reelterm
+
+/// The substitutions some features of a font switch on, in the order they apply.
+pub struct Shaper {
+    /// Where the font keeps all its lookups; a contextual one names others by number.
+    list: u64
+    on: Vec<u64>
+    /// Whether any lookup can start at each glyph, so that most text is never looked at twice.
+    starts: Vec<bool>
+}
+
+/// The place of a glyph that was joined into one before it.
+pub const JOINED: u32 = 0xffff
+
+/// How deep contextual lookups may call each other.
+priv const DEEPEST: u64 = 4
+
+/// The lookups `tags` switch on in a GSUB or GPOS table, for Latin text or by default.
+priv fn lookups(d: [u8], table: u64, tags: [[u8]]) -> Vec<u64> {
+    if table == 0 { return [] }
+    let scripts = table + u16_at(d, table + 4)
+    let features = table + u16_at(d, table + 6)
+    let list = table + u16_at(d, table + 8)
+    let script: u64 = 0
+    for i in 0..u16_at(d, scripts) {
+        let at = scripts + 2 + i * 6
+        if at + 6 > d.len() { break }
+        if script == 0 || d[at..at + 4].eq(b"latn") { script = scripts + u16_at(d, at + 4) }
+    }
+    if script == 0 || u16_at(d, script) == 0 { return [] }
+    let language = script + u16_at(d, script)
+    let numbers: Vec<u64> = []
+    for i in 0..u16_at(d, language + 4) {
+        let at = features + 2 + u16_at(d, language + 6 + i * 2) * 6
+        if at + 6 > d.len() { continue }
+        let wanted = false
+        for tag in tags { if d[at..at + 4].eq(tag) { wanted = true } }
+        if !wanted { continue }
+        let feature = features + u16_at(d, at + 4)
+        for k in 0..u16_at(d, feature + 2) {
+            let n = u16_at(d, feature + 4 + k * 2)
+            if !numbers.contains(n) { numbers.push(n) }
+        }
+    }
+    numbers.sort()
+    [list + u16_at(d, list + 2 + n * 2) for n in numbers]
+}
+
+/// Subtable `i` of a lookup as `(type, offset)`. `extension` is the type that only points on.
+priv fn subtable(d: [u8], lookup: u64, i: u64, extension: u64) -> (u64, u64) {
+    let kind = u16_at(d, lookup)
+    let at = lookup + u16_at(d, lookup + 6 + i * 2)
+    if kind == extension { (u16_at(d, at + 2), at + u32_at(d, at + 4)) } else { (kind, at) }
+}
+
+/// A glyph's position in a coverage table.
+priv fn coverage(d: [u8], at: u64, glyph: u64) -> Option<u64> {
+    let ranges = u16_at(d, at) == 2
+    let lo: u64 = 0
+    let hi = u16_at(d, at + 2)
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let here = at + 4 + mid * (if ranges { 6 } else { 2 })
+        let first = u16_at(d, here)
+        let last = if ranges { u16_at(d, here + 2) } else { first }
+        if glyph < first { hi = mid } else if glyph > last { lo = mid + 1 } else {
+            return .Some(if ranges { u16_at(d, here + 4) + glyph - first } else { mid })
+        }
+    }
+    .None
+}
+
+priv fn class_of(d: [u8], at: u64, glyph: u64) -> u64 {
+    if u16_at(d, at) == 1 {
+        let first = u16_at(d, at + 2)
+        if glyph < first || glyph >= first + u16_at(d, at + 4) { return 0 }
+        return u16_at(d, at + 6 + (glyph - first) * 2)
+    }
+    for i in 0..u16_at(d, at + 2) {
+        let here = at + 4 + i * 6
+        if glyph >= u16_at(d, here) && glyph <= u16_at(d, here + 2) { return u16_at(d, here + 4) }
+    }
+    0
+}
+
+/// What the numbers in a contextual rule stand for: glyphs, classes of glyphs under three class
+/// tables (before, among and after the glyphs replaced), or coverage tables.
+@derive(Copy)
+priv enum Terms { Glyphs, Classes([u64; 3]), Coverages(u64) }
+
+/// One contextual rule: three lists of terms, then the lookups to apply if all of them hold.
+/// The first of the `middle` terms may be implied by how the rule was found.
+@derive(Copy)
+priv struct Rule { terms: Terms, before: (u64, u64), middle: (u64, u64), after: (u64, u64), implied: u64, records: (u64, u64) }
+
+priv fn Rule.holds(r: Rule, d: [u8], part: u64, at: u64, glyph: u32) -> bool {
+    let term = u16_at(d, at)
+    let g = glyph.to_u64()
+    match r.terms {
+        .Glyphs => term == g
+        .Classes(tables) => class_of(d, tables[part], g) == term
+        .Coverages(base) => coverage(d, base + term, g).is_some()
+    }
+}
+
+/// The next glyph after `i` that still stands for something.
+priv fn after(run: [u32], i: u64) -> u64 {
+    let k = i + 1
+    while k < run.len() && run[k] == JOINED { k += 1 }
+    k
+}
+
+/// Where the rule's glyphs are if it holds at `i`.
+priv fn Rule.places(r: Rule, d: [u8], run: [u32], i: u64) -> Option<Vec<u64>> {
+    let places: Vec<u64> = [i]
+    if r.implied == 0 && !r.holds(d, 1, r.middle.1, run[i]) { return .None }
+    let at = i
+    for k in 1..std.num.max(r.middle.0, 1) {
+        at = after(run, at)
+        if at >= run.len() || !r.holds(d, 1, r.middle.1 + (k - r.implied) * 2, run[at]) { return .None }
+        places.push(at)
+    }
+    for k in 0..r.after.0 {
+        at = after(run, at)
+        if at >= run.len() || !r.holds(d, 2, r.after.1 + k * 2, run[at]) { return .None }
+    }
+    at = i
+    for k in 0..r.before.0 {
+        while at > 0 && run[at - 1] == JOINED { at -= 1 }
+        if at == 0 || !r.holds(d, 0, r.before.1 + k * 2, run[at - 1]) { return .None }
+        at -= 1
+    }
+    .Some(places)
+}
+
+/// Reads the rule at `at`. A chained one also lists what comes before and after.
+priv fn read_rule(d: [u8], at: u64, terms: Terms, chained: bool, implied: u64) -> Rule {
+    if !chained {
+        let n = u16_at(d, at)
+        let from = at + 4
+        return Rule { terms, before: (0, 0), middle: (n, from), after: (0, 0), implied, records: (u16_at(d, at + 2), from + n.saturating_sub(implied) * 2) }
+    }
+    let before = (u16_at(d, at), at + 2)
+    let p = before.1 + before.0 * 2
+    let middle = (u16_at(d, p), p + 2)
+    p = middle.1 + middle.0.saturating_sub(implied) * 2
+    let ahead = (u16_at(d, p), p + 2)
+    p = ahead.1 + ahead.0 * 2
+    Rule { terms, before, middle, after: ahead, implied, records: (u16_at(d, p), p + 2) }
+}
+
+/// Applies `rule` at `i` if it holds there. Answers how far to move on, 0 if it does not.
+priv fn obey(d: [u8], list: u64, rule: Rule, mut run: Vec<u32>, i: u64, depth: u64) -> u64 {
+    let .Some(places) = rule.places(d, run, i) else { return 0 }
+    for k in 0..rule.records.0 {
+        let which = u16_at(d, rule.records.1 + k * 4)
+        let lookup = list + u16_at(d, list + 2 + u16_at(d, rule.records.1 + k * 4 + 2) * 2)
+        if which < places.len() && depth < DEEPEST { let _ = substitute(d, list, lookup, mut run, places[which], depth + 1) }
+    }
+    places[places.len() - 1] + 1 - i
+}
+
+priv fn context(d: [u8], list: u64, at: u64, chained: bool, mut run: Vec<u32>, i: u64, depth: u64) -> u64 {
+    let format = u16_at(d, at)
+    if format == 3 {
+        return obey(d, list, read_rule(d, at + 2, .Coverages(at), chained, 0), mut run, i, depth)
+    }
+    let g = run[i].to_u64()
+    let .Some(covered) = coverage(d, at + u16_at(d, at + 2), g) else { return 0 }
+    let terms: Terms = .Glyphs
+    let sets = at + 4
+    let which = covered
+    if format == 2 {
+        let one = at + u16_at(d, at + 4)
+        let tables: [u64; 3] = if chained { [one, at + u16_at(d, at + 6), at + u16_at(d, at + 8)] } else { [one, one, one] }
+        terms = .Classes(tables)
+        which = class_of(d, tables[1], g)
+        sets = at + (if chained { 10 } else { 6 })
+    }
+    if which >= u16_at(d, sets) || u16_at(d, sets + 2 + which * 2) == 0 { return 0 }
+    let set = at + u16_at(d, sets + 2 + which * 2)
+    for k in 0..u16_at(d, set) {
+        let took = obey(d, list, read_rule(d, set + u16_at(d, set + 2 + k * 2), terms, chained, 1), mut run, i, depth)
+        if took > 0 { return took }
+    }
+    0
+}
+
+/// Replaces the glyphs at `i` by the first of a coverage's ligatures that fits.
+priv fn ligature(d: [u8], at: u64, mut run: Vec<u32>, i: u64) -> u64 {
+    let .Some(k) = coverage(d, at + u16_at(d, at + 2), run[i].to_u64()) else { return 0 }
+    let set = at + u16_at(d, at + 6 + k * 2)
+    for l in 0..u16_at(d, set) {
+        let lig = set + u16_at(d, set + 2 + l * 2)
+        let last = i
+        let fits = true
+        for c in 1..std.num.max(u16_at(d, lig + 2), 1) {
+            last = after(run, last)
+            if last >= run.len() || run[last].to_u64() != u16_at(d, lig + 2 + c * 2) {
+                fits = false
+                break
+            }
+        }
+        if !fits { continue }
+        run[i] = u16_at(d, lig).to_u32()
+        for j in i + 1..last + 1 { run[j] = JOINED }
+        return last + 1 - i
+    }
+    0
+}
+
+/// Applies one lookup at `i`. Answers how many places it covered, 0 if it does not apply.
+priv fn substitute(d: [u8], list: u64, lookup: u64, mut run: Vec<u32>, i: u64, depth: u64) -> u64 {
+    for s in 0..u16_at(d, lookup + 4) {
+        let (kind, at) = subtable(d, lookup, s, 7)
+        let took: u64 = 0
+        if kind == 1 {
+            let g = run[i].to_u64()
+            if coverage(d, at + u16_at(d, at + 2), g) is .Some(k) {
+                run[i] = (if u16_at(d, at) == 1 { (g + u16_at(d, at + 4)) & 0xffff } else { u16_at(d, at + 6 + k * 2) }).to_u32()
+                took = 1
+            }
+        } else if kind == 4 {
+            took = ligature(d, at, mut run, i)
+        } else if kind == 5 || kind == 6 {
+            took = context(d, list, at, kind == 6, mut run, i, depth)
+        }
+        if took > 0 { return took }
+    }
+    0
+}
+
+pub fn Shaper.new(d: [u8], gsub: u64, tags: [[u8]], glyphs: u64) -> Shaper {
+    let on = lookups(d, gsub, tags)
+    let starts: Vec<bool> = Vec.filled(glyphs, false)
+    for lookup in on {
+        for s in 0..u16_at(d, lookup + 4) {
+            let (kind, at) = subtable(d, lookup, s, 7)
+            let from = at + 2
+            if (kind == 5 || kind == 6) && u16_at(d, at) == 3 {
+                from = if kind == 5 { at + 6 } else { at + 6 + u16_at(d, at + 2) * 2 }
+            }
+            let cov = at + u16_at(d, from)
+            let ranges = u16_at(d, cov) == 2
+            for i in 0..u16_at(d, cov + 2) {
+                let here = cov + 4 + i * (if ranges { 6 } else { 2 })
+                let first = u16_at(d, here)
+                let last = if ranges { u16_at(d, here + 2) } else { first }
+                for g in first..=last { if g < glyphs { starts[g] = true } }
+            }
+        }
+    }
+    Shaper { list: if gsub == 0 { 0 } else { gsub + u16_at(d, gsub + 8) }, on: move on, starts: move starts }
+}
+
+pub fn Shaper.starts_at(s: Shaper, glyph: u64) -> bool { glyph < s.starts.len() && s.starts[glyph] }
+
+/// Joins what the font joins. `run` keeps its length: places joined into one before them become
+/// `JOINED`, so every other glyph keeps its cell.
+pub fn Shaper.shape(s: Shaper, d: [u8], mut run: Vec<u32>) {
+    for lookup in s.on {
+        let i: u64 = 0
+        while i < run.len() {
+            if run[i] == JOINED {
+                i += 1
+                continue
+            }
+            i += std.num.max(substitute(d, s.list, lookup, mut run, i, 0), 1)
+        }
+    }
+}
+
+/// How far to move `mark` so that it sits on `base`, in font units.
+pub fn mark_offset(d: [u8], gpos: u64, base: u64, mark: u64) -> Option<(f32, f32)> {
+    for lookup in lookups(d, gpos, [b"mark"]) {
+        for s in 0..u16_at(d, lookup + 4) {
+            let (kind, at) = subtable(d, lookup, s, 9)
+            if kind != 4 { continue }
+            let .Some(m) = coverage(d, at + u16_at(d, at + 2), mark) else { continue }
+            let .Some(b) = coverage(d, at + u16_at(d, at + 4), base) else { continue }
+            let marks = at + u16_at(d, at + 8)
+            let bases = at + u16_at(d, at + 10)
+            let class = u16_at(d, marks + 2 + m * 4)
+            let hook = marks + u16_at(d, marks + 4 + m * 4)
+            let spot = u16_at(d, bases + 2 + (b * u16_at(d, at + 6) + class) * 2)
+            if spot == 0 { continue }
+            let to = bases + spot
+            return .Some(((i16_at(d, to + 2) - i16_at(d, hook + 2)).to_f32(), (i16_at(d, to + 4) - i16_at(d, hook + 4)).to_f32()))
+        }
+    }
+    .None
+}

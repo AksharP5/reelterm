@@ -13,6 +13,7 @@ zoom = 1.6        # how close the camera gets
 idle = 1          # longest pause, in seconds
 speed = 1
 sound = true
+ligatures = true  # draw => and != as one sign, if the font can
 redact = ['\S+\.internal']
 
 [[look]]          # change the look partway through

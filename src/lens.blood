@@ -9,15 +9,15 @@ namespace reelterm
 pub struct View { pub x: f32, pub y: f32, pub ratio: f32 }
 
 /// The filter along one axis: output `i` is the weighted sum of `taps` samples from `starts[i]`.
-priv struct Axis { taps: u64, starts: Vec<u32>, weights: Vec<i16> }
+pub struct Axis { taps: u64, starts: Vec<u32>, weights: Vec<i16> }
 
 /// Weights add up to this: across rows small enough to sum in 16 bits, along them more exact.
 priv const ROW_ONE: u64 = 128
-priv const COLUMN_ONE: u64 = 16384
+pub const COLUMN_ONE: u64 = 16384
 
 /// `count` outputs `ratio` apart, the first centered on `first`, over a line of `size` samples.
 /// Weights add up to `one`, and taps come in multiples of `lanes`.
-priv fn Axis.new(count: u64, first: f32, ratio: f32, size: u64, one: u64, lanes: u64) -> Axis {
+pub fn Axis.new(count: u64, first: f32, ratio: f32, size: u64, one: u64, lanes: u64) -> Axis {
     let reach = std.f32.max(ratio, 1.0)
     let taps = std.num.min((reach * 2.0).ceil().to_u64() + 1, size)
     let width: u64 = (taps + lanes - 1) / lanes * lanes
