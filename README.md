@@ -45,32 +45,30 @@ blood build reelterm.main -o reelterm
 
 ## Quickstart
 
-Record something, then type `exit`:
+Name the film you want, do something in the shell it gives you, and type `exit`:
 
 ```sh
-reelterm record
+reelterm record demo.mp4
 ```
 
 ```
-recording to reel.cast; type exit to finish
+recording to demo.cast; type exit to finish
+saved demo.cast
+demo.mp4: 15.9 s at 1920x1080, made in 2.7 s
 ```
 
-Film it:
-
-```sh
-reelterm render reel.cast
-```
-
-```
-reel.mp4: 15.9 s at 1920x1080, made in 2.7 s
-```
-
-Don't like it? The session is safe in `reel.cast`, so change your mind:
+Don't like it? The session is safe in `demo.cast`, so change your mind:
 
 ```sh
-reelterm render reel.cast --theme paper --font plex --size 4k --sound
-reelterm render reel.cast -o reel.gif
-reelterm still reel.cast --at 6 -o hero.png
+reelterm render demo.cast --theme paper --font plex --size 4k --sound
+reelterm render demo.cast -o demo.gif
+reelterm still demo.cast --at 6 -o hero.png
+```
+
+For a demo that keeps up with your product, write a [take](docs/takes.md) and let Reelterm type it, on your machine or in CI:
+
+```sh
+reelterm record demo.mp4 --take demo.take
 ```
 
 ## Themes
@@ -94,10 +92,10 @@ All six are the same moment of the same recording. A theme is 21 colors, and [yo
 
 | Command | What it does |
 |---|---|
-| `record [FILE]` | Records your shell. `-c 'cargo test'` records one command and passes on its exit status. `--take FILE` performs a [script](docs/takes.md) instead of recording you. |
+| `record [FILE]` | Records your shell. With a film's name, films it too. `-c 'cargo test'` records one command and passes on its exit status. `--take FILE` performs a [script](docs/takes.md) instead of recording you. |
 | `render FILE` | Makes an `.mp4`, `.webm`, `.mov`, `.mkv`, `.gif` or `.y4m`. `-o -` writes raw frames to a pipe. |
 | `still FILE` | Saves one moment as a PNG. |
-| `play FILE` | Plays the recording in your terminal. |
+| `play FILE` | Plays the recording in your terminal. Space pauses, `q` stops. |
 | `redact FILE` | Writes a copy with the secrets gone from the file itself, [for sharing](docs/privacy.md#sharing-a-recording). |
 | `info FILE` | Shows size, length, markers and how many secrets it holds. |
 | `themes` | Lists the themes. |
