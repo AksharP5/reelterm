@@ -15,8 +15,10 @@ wait 1
 ```
 
 ```sh
-reelterm record hello.cast --take hello.take
+reelterm record hello.mp4 --take hello.take
 ```
+
+That keeps the recording in `hello.cast` and films it. To set the look, add `--cut hello.toml` with a [cut](cuts.md).
 
 The typing has a human rhythm, and the same take always has the same one.
 
@@ -38,3 +40,13 @@ Use `until` after anything that takes time, and `wait` for how long the viewer n
 A take starts with only `PATH`, `HOME`, `LANG` and terminal variables from your environment, so your prompt, aliases and tokens stay out of it. Commands still run as you, on your machine, so read a take before you perform someone else's.
 
 [`demo/demo.take`](../demo/demo.take) is the one behind the README's video.
+
+## In CI
+
+A take needs no terminal, so a workflow can film your demo on every release:
+
+```yaml
+- run: sudo apt-get update && sudo apt-get install --yes ffmpeg
+- run: curl -fsSL https://raw.githubusercontent.com/AksharP5/reelterm/main/install.sh | sh
+- run: ~/.local/bin/reelterm record demo.mp4 --take demo.take --force
+```
