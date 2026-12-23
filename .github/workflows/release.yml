@@ -19,6 +19,7 @@ concurrency:
 jobs:
   linux:
     strategy:
+      fail-fast: false
       matrix:
         include:
           - { arch: x64, runner: ubuntu-24.04 }
@@ -31,8 +32,8 @@ jobs:
       - name: Install tools
         run: |
           apt-get update
-          apt-get install --yes --no-install-recommends ca-certificates clang-16 curl git lld-16 python3
-          echo /usr/lib/llvm-16/bin >> "$GITHUB_PATH"
+          apt-get install --yes --no-install-recommends ca-certificates clang-19 curl git lld-19 python3
+          echo /usr/lib/llvm-19/bin >> "$GITHUB_PATH"
       - uses: actions/checkout@v7
         with:
           persist-credentials: false

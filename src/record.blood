@@ -101,9 +101,19 @@ pub fn create_recording(path: str) -> std.os.Fd needs { std.sys.Fs } fails { std
     file
 }
 
+/// The terminal we run in. macOS cannot wait for input on `/dev/tty`, only on the terminal itself,
+/// so a standard stream that is one comes first.
+priv fn open_terminal() -> std.os.Fd needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    for i in 0..3i32 {
+        if !std.sys.Stdio.is_tty(i) { continue }
+        if (try std.sys.Fs.open("/dev/fd/$i", .ReadWrite)).ok() is .Some(tty) { return tty }
+    }
+    std.sys.Fs.open("/dev/tty", .ReadWrite)?
+}
+
 /// Records until the program exits, and answers how it ended.
 pub fn record(o: RecordOptions) -> pty.ExitStatus
-    needs { pty.PtySys, std.os.Libc, std.sys.Poll, std.sys.Tty, std.sys.Fs, std.sys.Signals, std.sys.Env }
+    needs { pty.PtySys, std.os.Libc, std.sys.Poll, std.sys.Tty, std.sys.Fs, std.sys.Signals, std.sys.Env, std.sys.Stdio }
     fails { Fault } {
     if std.sys.Env.var(NESTED_VAR) is .Some(_) {
         fail Fault { msg: "already recording; finish this session (exit) before starting another" }
@@ -111,7 +121,7 @@ pub fn record(o: RecordOptions) -> pty.ExitStatus
     let command = o.command.clone()
     if command.is_empty() { command.push(std.sys.Env.var("SHELL") ?? "/bin/sh") }
     try {
-        let tty = std.sys.Fs.open("/dev/tty", .ReadWrite) catch {
+        let tty = open_terminal() catch {
             _ => fail Fault { msg: "record needs a terminal; use --take to record a script without one" }
         }
         defer { let _ = try std.sys.Fs.close(move tty) }
