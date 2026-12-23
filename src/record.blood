@@ -91,9 +91,17 @@ pub fn create_recording(path: str) -> std.os.Fd needs { std.sys.Fs } fails { std
     file
 }
 
+/// Closes the terminal of a program that is done with it. Programs often let go of it a moment
+/// before they exit, and one that is hung up on by then answers that it was killed.
+priv fn see_out(move child: pty.Pty) -> pty.ExitStatus needs { pty.PtySys, std.os.Libc, std.sys.Clock } {
+    let until = std.perf.now_ns() + 2 * SECOND
+    while child.is_eof() && child.try_wait() is .None && std.perf.now_ns() < until { std.sys.Clock.sleep(std.time.millis(1)) }
+    child.close()
+}
+
 /// Records a command with nobody at the keys, and answers how it ended.
 priv fn record_unattended(o: RecordOptions, grid: (u64, u64)) -> pty.ExitStatus
-    needs { pty.PtySys, std.os.Libc, std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    needs { pty.PtySys, std.os.Libc, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { std.sys.IoError } {
     let options = pty.SpawnOptions.new(grid_size(grid.0, grid.1))
     options.env = .Overlay([(NESTED_VAR, "1"), ("TERM", "xterm-256color"), ("COLORTERM", "truecolor")])
     let child = start(o, move options)?
@@ -107,12 +115,12 @@ priv fn record_unattended(o: RecordOptions, grid: (u64, u64)) -> pty.ExitStatus
     }
     s.capture.finish()
     s.capture.flush(file)?
-    child.close()
+    see_out(move child)
 }
 
 /// Records until the program exits, and answers how it ended.
 pub fn record(o: RecordOptions) -> pty.ExitStatus
-    needs { WinConsole, pty.PtySys, std.os.Libc, std.sys.Poll, std.sys.Tty, std.sys.Fs, std.sys.Signals, std.sys.Env, std.sys.Stdio }
+    needs { WinConsole, pty.PtySys, std.os.Libc, std.sys.Poll, std.sys.Tty, std.sys.Fs, std.sys.Signals, std.sys.Env, std.sys.Stdio, std.sys.Clock }
     fails { Fault } {
     if std.sys.Env.var(NESTED_VAR) is .Some(_) {
         fail Fault { msg: "already recording; finish this session (exit) before starting another" }
@@ -142,7 +150,7 @@ pub fn record(o: RecordOptions) -> pty.ExitStatus
         relay(mut child, mut console, mut watch, file, mut take, size)?
         take.finish()
         take.flush(file)?
-        child.close()
+        see_out(move child)
     } catch {
         Fault { msg } => fail Fault { msg }
         e => fail Fault { msg: "recording failed: $e" }

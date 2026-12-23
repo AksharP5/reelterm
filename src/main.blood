@@ -145,7 +145,7 @@ priv fn answer<T: std.Json>(json: bool, report: T, text: str) needs { std.sys.St
 }
 
 priv fn do_record(file: Option<str>, command: Option<str>, take: Option<str>, grid: Option<str>, title: str, cut: Option<str>, force: bool, json: bool) -> u8
-    needs { WinConsole, pty.PtySys, std.os.Libc, std.sys.Poll, std.sys.Tty, std.sys.Fs, std.sys.Signals, std.sys.Env, std.sys.Stdio, std.sys.Process, std.tasks.Tasks } fails { Fault } {
+    needs { WinConsole, pty.PtySys, std.os.Libc, std.sys.Poll, std.sys.Tty, std.sys.Fs, std.sys.Signals, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Fault } {
     let wanted = if file is .Some(name) { name.clone() } else { free_name() }
     let film = film_ending(wanted)
     let path = if film is .Some(ending) { "${wanted[..wanted.len() - ending.len()].clone()}.cast" } else { wanted.clone() }
