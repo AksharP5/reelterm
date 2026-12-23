@@ -1,0 +1,392 @@
+/// Emoji drawn as layers of colored shapes: the `COLR` table, whose first version stacks glyphs in
+/// flat colors and whose second is a small drawing language with gradients, transforms and
+/// blending. This draws a glyph at one size into pixels, as if the font carried a picture of it.
+namespace reelterm
+
+/// Offsets into a font's bytes; `colr` is 0 in fonts without the table.
+@derive(Copy)
+pub struct Layers { colr: u64 = 0, cpal: u64 = 0 }
+
+/// How deep paints may nest, and how many one glyph may use. Damaged fonts can loop.
+priv const DEEPEST_PAINT: u64 = 24
+priv const MOST_PAINTS: u64 = 4096
+
+/// `x' = xx * x + xy * y + dx`, `y' = yx * x + yy * y + dy`.
+@derive(Copy)
+priv struct Affine { xx: f32 = 1.0, yx: f32 = 0.0, xy: f32 = 0.0, yy: f32 = 1.0, dx: f32 = 0.0, dy: f32 = 0.0 }
+
+/// `inner` first, then `a`.
+priv fn Affine.after(a: Affine, inner: Affine) -> Affine {
+    Affine {
+        xx: a.xx * inner.xx + a.xy * inner.yx
+        yx: a.yx * inner.xx + a.yy * inner.yx
+        xy: a.xx * inner.xy + a.xy * inner.yy
+        yy: a.yx * inner.xy + a.yy * inner.yy
+        dx: a.xx * inner.dx + a.xy * inner.dy + a.dx
+        dy: a.yx * inner.dx + a.yy * inner.dy + a.dy
+    }
+}
+
+/// `a` about the point `x`, `y` instead of the origin.
+priv fn Affine.around(a: Affine, x: f32, y: f32) -> Affine {
+    Affine { dx: x, dy: y }.after(a.after(Affine { dx: 0.0 - x, dy: 0.0 - y }))
+}
+
+priv fn Affine.inverse(a: Affine) -> Option<Affine> {
+    let det = a.xx * a.yy - a.xy * a.yx
+    if !(det.abs() > 1.0e-12) { return .None }
+    let (xx, yx, xy, yy) = (a.yy / det, 0.0 - a.yx / det, 0.0 - a.xy / det, a.xx / det)
+    .Some(Affine { xx, yx, xy, yy, dx: 0.0 - (xx * a.dx + xy * a.dy), dy: 0.0 - (yx * a.dx + yy * a.dy) })
+}
+
+// A tone is red, green, blue and coverage, each 0 to 1, the colors already multiplied by the
+// coverage.
+
+priv const CLEAR: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+
+priv struct Stop { at: f32, tone: [f32; 4] }
+
+/// What fills a shape.
+priv enum Fill {
+    Flat([f32; 4])
+    Line { stops: Vec<Stop>, extend: u8, x: f32, y: f32, dx: f32, dy: f32 }
+    Circles { stops: Vec<Stop>, extend: u8, x: f32, y: f32, r: f32, dx: f32, dy: f32, dr: f32 }
+    Sweep { stops: Vec<Stop>, extend: u8, x: f32, y: f32, from: f32, to: f32 }
+}
+
+priv fn u24_at(d: [u8], at: u64) -> u64 { u32_at(d, at) >> 8 }
+
+priv fn f2dot14(d: [u8], at: u64) -> f32 { i16_at(d, at).to_f32() / 16384.0 }
+
+priv fn fixed(d: [u8], at: u64) -> f32 { u32_at(d, at).to_u32().to_i32().to_f32() / 65536.0 }
+
+priv fn units_at(d: [u8], at: u64) -> f32 { i16_at(d, at).to_f32() }
+
+/// Color `index` of the font's first palette. One index stands for the color of the text around the
+/// emoji, which a picture cannot know, so that is a gray that shows on any theme.
+priv fn Layers.color(l: Layers, d: [u8], index: u64, alpha: f32) -> [f32; 4] {
+    let (r, g, b, a) = if index == 0xffff || l.cpal == 0 { (128u8, 128u8, 128u8, 255u8) } else {
+        let at = l.cpal + u32_at(d, l.cpal + 8) + (u16_at(d, l.cpal + 12) + index) * 4
+        if at + 4 > d.len() { return CLEAR }
+        (d[at + 2], d[at + 1], d[at], d[at + 3])
+    }
+    let solid = std.f32.clamp(alpha, 0.0, 1.0) * a.to_f32() / 255.0
+    [r.to_f32() / 255.0 * solid, g.to_f32() / 255.0 * solid, b.to_f32() / 255.0 * solid, solid]
+}
+
+/// The first layer and the number of layers of a glyph drawn in flat colors.
+priv fn Layers.flat(l: Layers, d: [u8], glyph: u64) -> Option<(u64, u64)> {
+    let lo: u64 = 0
+    let hi = u16_at(d, l.colr + 2)
+    let base = l.colr + u32_at(d, l.colr + 4)
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let at = base + mid * 6
+        let g = u16_at(d, at)
+        if glyph < g { hi = mid } else if glyph > g { lo = mid + 1 } else { return .Some((u16_at(d, at + 2), u16_at(d, at + 4))) }
+    }
+    .None
+}
+
+/// Where the paint of a glyph drawn in the newer way is.
+priv fn Layers.paint(l: Layers, d: [u8], glyph: u64) -> Option<u64> {
+    if u16_at(d, l.colr) == 0 || u32_at(d, l.colr + 14) == 0 { return .None }
+    let list = l.colr + u32_at(d, l.colr + 14)
+    let lo: u64 = 0
+    let hi = std.num.min(u32_at(d, list), 65_536)
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let at = list + 4 + mid * 6
+        let g = u16_at(d, at)
+        if glyph < g { hi = mid } else if glyph > g { lo = mid + 1 } else { return .Some(list + u32_at(d, at + 2)) }
+    }
+    .None
+}
+
+/// Whether the font has colors for `glyph`.
+pub fn Layers.has(l: Layers, d: [u8], glyph: u64) -> bool { l.colr != 0 && (l.paint(d, glyph).is_some() || l.flat(d, glyph).is_some()) }
+
+/// The colors along a gradient. `wide` stops belong to a variable font and carry an index too.
+priv fn Layers.stops(l: Layers, d: [u8], line: u64, wide: bool) -> (Vec<Stop>, u8) {
+    let stops: Vec<Stop> = []
+    for i in 0..std.num.min(u16_at(d, line + 1), 256) {
+        let at = line + 3 + i * (if wide { 10 } else { 6 })
+        stops.push(Stop { at: f2dot14(d, at), tone: l.color(d, u16_at(d, at + 2), f2dot14(d, at + 4)) })
+    }
+    stops.sort_by { a, b => if a.at < b.at { .Less } else if a.at > b.at { .Greater } else { .Equal } }
+    (stops, if line < d.len() { d[line] } else { 0 })
+}
+
+/// The color a gradient has at `t`, where 0 to 1 is the line it was given.
+priv fn along(stops: [Stop], extend: u8, t: f32) -> [f32; 4] {
+    if stops.is_empty() { return CLEAR }
+    let first = stops[0]
+    let last = stops[stops.len() - 1]
+    let span = last.at - first.at
+    let at = t
+    if extend != 0 && span > 0.0 {
+        let turns = (t - first.at) / span
+        let part = turns - turns.floor()
+        if extend == 2 && (turns / 2.0 - (turns / 2.0).floor()) >= 0.5 { part = 1.0 - part }
+        at = first.at + part * span
+    }
+    if !(at > first.at) { return first.tone }
+    for i in 1..stops.len() {
+        let next = stops[i]
+        if at > next.at { continue }
+        let before = stops[i - 1]
+        let k = if next.at > before.at { (at - before.at) / (next.at - before.at) } else { 1.0 }
+        let out = CLEAR
+        for c in 0..4u64 { out[c] = before.tone[c] + (next.tone[c] - before.tone[c]) * k }
+        return out
+    }
+    last.tone
+}
+
+/// Reads the fill at `at`, if that is what the paint there is.
+priv fn Layers.fill(l: Layers, d: [u8], at: u64) -> Option<Fill> {
+    let kind = if at < d.len() { d[at] } else { 0 }
+    let wide = kind % 2 == 1
+    match kind {
+        2 | 3 => .Some(.Flat(l.color(d, u16_at(d, at + 1), f2dot14(d, at + 3))))
+        4 | 5 => {
+            let (stops, extend) = l.stops(d, at + u24_at(d, at + 1), wide)
+            let (x, y) = (units_at(d, at + 4), units_at(d, at + 6))
+            let (ax, ay) = (units_at(d, at + 8) - x, units_at(d, at + 10) - y)
+            // Colors run square to the line from the first point to the third.
+            let (px, py) = (units_at(d, at + 14) - y, x - units_at(d, at + 12))
+            let long = px * px + py * py
+            let k = if long > 0.0 { (ax * px + ay * py) / long } else { 0.0 }
+            .Some(.Line { stops, extend, x, y, dx: px * k, dy: py * k })
+        }
+        6 | 7 => {
+            let (stops, extend) = l.stops(d, at + u24_at(d, at + 1), wide)
+            let (x, y, r) = (units_at(d, at + 4), units_at(d, at + 6), u16_at(d, at + 8).to_f32())
+            .Some(.Circles { stops, extend, x, y, r, dx: units_at(d, at + 10) - x, dy: units_at(d, at + 12) - y, dr: u16_at(d, at + 14).to_f32() - r })
+        }
+        8 | 9 => {
+            let (stops, extend) = l.stops(d, at + u24_at(d, at + 1), wide)
+            .Some(.Sweep { stops, extend, x: units_at(d, at + 4), y: units_at(d, at + 6), from: (f2dot14(d, at + 8) + 1.0) / 2.0, to: (f2dot14(d, at + 10) + 1.0) / 2.0 })
+        }
+        _ => .None
+    }
+}
+
+priv fn Fill.at(f: Fill, x: f32, y: f32) -> [f32; 4] {
+    match f {
+        .Flat(tone) => tone
+        .Line { stops, extend, x: x0, y: y0, dx, dy } => {
+            let long = dx * dx + dy * dy
+            along(stops, extend, if long > 0.0 { ((x - x0) * dx + (y - y0) * dy) / long } else { 0.0 })
+        }
+        .Circles { stops, extend, x: x0, y: y0, r, dx, dy, dr } => {
+            // The largest t whose circle, sliding and growing from the first to the second, passes here.
+            let (px, py) = (x - x0, y - y0)
+            let a = dx * dx + dy * dy - dr * dr
+            let b = px * dx + py * dy + r * dr
+            let c = px * px + py * py - r * r
+            if a.abs() < 1.0e-4 {
+                if b == 0.0 { return CLEAR }
+                let t = c / (2.0 * b)
+                return if r + t * dr < 0.0 { CLEAR } else { along(stops, extend, t) }
+            }
+            let inside = b * b - a * c
+            if inside < 0.0 { return CLEAR }
+            let root = inside.sqrt()
+            let one = (b + root) / a
+            let two = (b - root) / a
+            for t in [std.f32.max(one, two), std.f32.min(one, two)] { if r + t * dr >= 0.0 { return along(stops, extend, t) } }
+            CLEAR
+        }
+        .Sweep { stops, extend, x: x0, y: y0, from, to } => {
+            let turn = (y - y0).atan2(x - x0) / 6.2831855
+            if turn < 0.0 { turn += 1.0 }
+            along(stops, extend, if to != from { (turn - from) / (to - from) } else { 0.0 })
+        }
+    }
+}
+
+/// The source `s` lightens or darkens the backdrop `b` without reaching either end, both scaled by
+/// their coverage.
+priv fn soft_light(s: f32, s_cover: f32, b: f32, b_cover: f32) -> f32 {
+    if s_cover <= 0.0 || b_cover <= 0.0 { return 0.0 }
+    let (x, y) = (s / s_cover, b / b_cover)
+    let to = if x <= 0.5 { y - (1.0 - 2.0 * x) * y * (1.0 - y) } else {
+        let up = if y <= 0.25 { ((16.0 * y - 12.0) * y + 4.0) * y } else { y.sqrt() }
+        y + (2.0 * x - 1.0) * (up - y)
+    }
+    to * s_cover * b_cover
+}
+
+/// Puts `s` on `b` the way `mode` says.
+priv fn blend_tones(mode: u8, s: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    let out = CLEAR
+    // How much of each is kept, for the modes that only decide that.
+    let kept: Option<(f32, f32)> = match mode {
+        0 => .Some((0.0, 0.0))
+        1 => .Some((1.0, 0.0))
+        2 => .Some((0.0, 1.0))
+        4 => .Some((1.0 - b[3], 1.0))
+        5 => .Some((b[3], 0.0))
+        6 => .Some((0.0, s[3]))
+        7 => .Some((1.0 - b[3], 0.0))
+        8 => .Some((0.0, 1.0 - s[3]))
+        9 => .Some((b[3], 1.0 - s[3]))
+        10 => .Some((1.0 - b[3], s[3]))
+        11 => .Some((1.0 - b[3], 1.0 - s[3]))
+        12 => .Some((1.0, 1.0))
+        13 | 14 | 15 | 16 | 20 | 21 | 23 => .None
+        // Plain "over", which also stands in for the few modes no emoji font uses.
+        _ => .Some((1.0, 1.0 - s[3]))
+    }
+    if kept is .Some((of_s, of_b)) {
+        for c in 0..4u64 { out[c] = std.f32.min(s[c] * of_s + b[c] * of_b, 1.0) }
+        return out
+    }
+    for c in 0..3u64 {
+        let (x, y) = (s[c], b[c])
+        // Each of these is defined for solid colors, and written here for ones scaled by coverage.
+        let both = match mode {
+            13 => x * b[3] + y * s[3] - x * y
+            14 => if 2.0 * y <= b[3] { 2.0 * x * y } else { s[3] * b[3] - 2.0 * (b[3] - y) * (s[3] - x) }
+            15 => std.f32.min(x * b[3], y * s[3])
+            16 => std.f32.max(x * b[3], y * s[3])
+            20 => soft_light(x, s[3], y, b[3])
+            21 => (x * b[3] - y * s[3]).abs()
+            _ => x * y
+        }
+        out[c] = both + x * (1.0 - b[3]) + y * (1.0 - s[3])
+    }
+    out[3] = s[3] + b[3] * (1.0 - s[3])
+    out
+}
+
+/// A glyph being painted, `w` by `h` pixels.
+priv struct Painter { w: u64, h: u64, paints: u64 }
+
+/// Which parts of the picture are inside `glyph`, and inside `within` unless that is empty.
+priv fn Painter.shape(p: Painter, f: Font, glyph: u64, by: Affine, within: [f32]) -> Vec<f32> {
+    let o = Outline { xs: [], ys: [] }
+    f.trace(glyph, by, mut o)
+    let edges = accumulate(o, 0.0, 0.0, p.w, p.h)
+    let out: Vec<f32> = Vec.with_capacity(p.w * p.h)
+    for y in 0..p.h {
+        let sum: f32 = 0.0
+        for x in 0..p.w {
+            sum += edges[y * (p.w + 2) + x]
+            let cover = std.f32.min(sum.abs(), 1.0)
+            out.push(if within.is_empty() { cover } else { cover * within[y * p.w + x] })
+        }
+    }
+    out
+}
+
+priv fn Painter.pour(p: Painter, fill: Fill, by: Affine, within: [f32], mut onto: Vec<f32>) {
+    let back = by.inverse() ?? return
+    for y in 0..p.h {
+        for x in 0..p.w {
+            let cover = if within.is_empty() { 1.0 } else { within[y * p.w + x] }
+            if cover < 0.002 { continue }
+            let (px, py) = (x.to_f32() + 0.5, y.to_f32() + 0.5)
+            let tone = fill.at(back.xx * px + back.xy * py + back.dx, back.yx * px + back.yy * py + back.dy)
+            let at = (y * p.w + x) * 4
+            let left = 1.0 - tone[3] * cover
+            for c in 0..4u64 { onto[at + c] = tone[c] * cover + onto[at + c] * left }
+        }
+    }
+}
+
+/// The transform a paint makes, and where the paint it applies to is found.
+priv fn transform_at(d: [u8], at: u64, kind: u8) -> Affine {
+    let p = at + 4
+    // Odd kinds are the same as the even one before, for variable fonts.
+    let turn: Affine = match kind / 2 {
+        6 => {
+            let m = at + u24_at(d, p)
+            return Affine { xx: fixed(d, m), yx: fixed(d, m + 4), xy: fixed(d, m + 8), yy: fixed(d, m + 12), dx: fixed(d, m + 16), dy: fixed(d, m + 20) }
+        }
+        7 => return Affine { dx: units_at(d, p), dy: units_at(d, p + 2) }
+        8 | 9 => Affine { xx: f2dot14(d, p), yy: f2dot14(d, p + 2) }
+        10 | 11 => Affine { xx: f2dot14(d, p), yy: f2dot14(d, p) }
+        12 | 13 => {
+            let angle = f2dot14(d, p) * 3.1415927
+            Affine { xx: angle.cos(), yx: angle.sin(), xy: 0.0 - angle.sin(), yy: angle.cos() }
+        }
+        _ => Affine { xy: 0.0 - (f2dot14(d, p) * 3.1415927).tan(), yx: (f2dot14(d, p + 2) * 3.1415927).tan() }
+    }
+    let center = match kind / 2 { 9 | 15 => p + 4, 11 | 13 => p + 2, _ => return turn }
+    turn.around(units_at(d, center), units_at(d, center + 2))
+}
+
+/// Paints what is at `at` through `by`, inside `within`.
+priv fn Painter.paint(mut p: Painter, f: Font, at: u64, by: Affine, within: [f32], mut onto: Vec<f32>, depth: u64) {
+    let d = f.bytes()
+    if at >= d.len() || depth > DEEPEST_PAINT || p.paints >= MOST_PAINTS { return }
+    p.paints += 1
+    let l = f.layers
+    if l.fill(d, at) is .Some(fill) { return p.pour(fill, by, within, mut onto) }
+    let kind = d[at]
+    match kind {
+        1 => {
+            let list = l.colr + u32_at(d, l.colr + 18)
+            let first = u32_at(d, at + 2)
+            for i in 0..d[at + 1].to_u64() {
+                if first + i < u32_at(d, list) { p.paint(f, list + u32_at(d, list + 4 + (first + i) * 4), by, within, mut onto, depth + 1) }
+            }
+        }
+        10 => {
+            let shape = p.shape(f, u16_at(d, at + 4), by, within)
+            p.paint(f, at + u24_at(d, at + 1), by, shape, mut onto, depth + 1)
+        }
+        11 => { if l.paint(d, u16_at(d, at + 1)) is .Some(other) { p.paint(f, other, by, within, mut onto, depth + 1) } }
+        32 => {
+            let below: Vec<f32> = Vec.filled(p.w * p.h * 4, 0.0)
+            let above: Vec<f32> = Vec.filled(p.w * p.h * 4, 0.0)
+            p.paint(f, at + u24_at(d, at + 5), by, within, mut below, depth + 1)
+            p.paint(f, at + u24_at(d, at + 1), by, within, mut above, depth + 1)
+            let i: u64 = 0
+            while i < onto.len() {
+                let tone = blend_tones(d[at + 4], [above[i], above[i + 1], above[i + 2], above[i + 3]], [below[i], below[i + 1], below[i + 2], below[i + 3]])
+                for c in 0..4u64 { onto[i + c] = tone[c] + onto[i + c] * (1.0 - tone[3]) }
+                i += 4
+            }
+        }
+        _ => { if kind >= 12 && kind < 32 { p.paint(f, at + u24_at(d, at + 1), by.after(transform_at(d, at, kind)), within, mut onto, depth + 1) } }
+    }
+}
+
+/// `glyph` in color, as large as fits in `room` by `room` pixels.
+pub fn Font.paint_layers(f: Font, glyph: u64, room: u64) -> Option<image.Image> {
+    let d = f.bytes()
+    let l = f.layers
+    if !l.has(d, glyph) { return .None }
+    let wide = f.advance(glyph)
+    let top = f.ascent
+    let tall = top + f.descent
+    if !(wide > 0.0) || !(tall > 0.0) { return .None }
+    // An emoji is about as tall as it is wide. Where the font says its lines are shorter than that,
+    // the picture reaches above them.
+    if tall < wide {
+        top += wide - tall
+        tall = wide
+    }
+    let scale = room.to_f32() / std.f32.max(wide, tall)
+    let p = Painter { w: std.num.clamp((wide * scale).to_u64(), 1, room), h: std.num.clamp((tall * scale).to_u64(), 1, room), paints: 0 }
+    let by = Affine { xx: scale, yy: 0.0 - scale, dy: top * scale }
+    let onto: Vec<f32> = Vec.filled(p.w * p.h * 4, 0.0)
+    if l.paint(d, glyph) is .Some(at) { p.paint(f, at, by, [], mut onto, 0) } else if l.flat(d, glyph) is .Some((first, count)) {
+        let list = l.colr + u32_at(d, l.colr + 8)
+        for i in 0..count {
+            let at = list + (first + i) * 4
+            p.pour(.Flat(l.color(d, u16_at(d, at + 2), 1.0)), by, p.shape(f, u16_at(d, at), by, []), mut onto)
+        }
+    }
+    let pixels: Vec<u8> = Vec.with_capacity(onto.len())
+    for i in 0..onto.len() {
+        // Pictures hold their colors at full strength beside the coverage.
+        let solid = onto[i / 4 * 4 + 3]
+        let v = if i % 4 == 3 { solid } else if solid > 0.0 { onto[i] / solid } else { 0.0 }
+        pixels.push((std.f32.clamp(v, 0.0, 1.0) * 255.0 + 0.5).to_u8())
+    }
+    .Some(image.Image { w: p.w.to_u32(), h: p.h.to_u32(), pixels })
+}

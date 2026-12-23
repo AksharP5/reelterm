@@ -93,7 +93,7 @@ pub fn create_recording(path: str) -> std.os.Fd needs { std.sys.Fs } fails { std
 
 /// Records a command with nobody at the keys, and answers how it ended.
 priv fn record_unattended(o: RecordOptions, grid: (u64, u64)) -> pty.ExitStatus
-    needs { pty.PtySys, std.os.Libc, std.sys.Fs, std.sys.Env } fails { Fault, std.sys.IoError } {
+    needs { pty.PtySys, std.os.Libc, std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
     let options = pty.SpawnOptions.new(grid_size(grid.0, grid.1))
     options.env = .Overlay([(NESTED_VAR, "1"), ("TERM", "xterm-256color"), ("COLORTERM", "truecolor")])
     let child = start(o, move options)?

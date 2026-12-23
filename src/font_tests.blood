@@ -33,3 +33,19 @@ test "an accent typed apart from its letter sits over the letter, not in the nex
     assert whole.h > letter.h
     assert whole.w == single.w && whole.left == single.left
 }
+
+test "an emoji made of layers keeps its colors and its cut-outs" {
+    // Three characters of Noto Color Emoji.
+    let font = Font.parse(provide { std.sys.Host } { std.sys.Fs.read("tests/emoji.ttf")? }, 0)?
+    let picture = font.picture(font.glyph(0x2705), 64).get()?
+    let greens: u64 = 0
+    let whites: u64 = 0
+    let clear: u64 = 0
+    for i in 0..picture.w.to_u64() * picture.h.to_u64() {
+        let (r, g, b, a) = (picture.pixels[i * 4], picture.pixels[i * 4 + 1], picture.pixels[i * 4 + 2], picture.pixels[i * 4 + 3])
+        if a < 10 { clear += 1 } else if r > 230 && g > 230 && b > 230 { whites += 1 } else if g > r && g > b { greens += 1 }
+    }
+    assert greens > 1500 && whites > 300 && clear > 300
+    let flag = font.compose([0x1f1fa, 0x1f1f8])
+    assert flag.len() == 1 && font.picture(flag[0].0, 64).is_some()
+}
