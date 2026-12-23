@@ -57,15 +57,26 @@ pub fn parse_size(text: str) -> (u64, u64) fails { Fault } {
     size
 }
 
+/// The part of a recording that a film shows, and what to hide in it.
+pub struct Part {
+    pub reel: Reel
+    pub veil: Veil
+}
+
 /// The recording at `path` as it plays in the film: only the part that was asked for, without its
 /// goodbye, and with its pauses and speed as set.
-pub fn load_part(path: str, s: Settings, cut: Cut) -> Reel needs { std.sys.Fs } fails { Fault } {
+pub fn load_part(path: str, s: Settings, cut: Cut) -> Part needs { std.sys.Fs } fails { Fault } {
     let idle = flag_number(s.idle, "idle", cut.idle, 1.0)?
     let speed = flag_number(s.speed, "speed", cut.speed, 1.0)?
     if !(idle >= 0.05) { fail Fault { msg: "--idle is at least 0.05 seconds" } }
     if !(speed >= 0.1 && speed <= 20.0) { fail Fault { msg: "--speed is between 0.1 and 20" } }
     let reel = load(path)?
     if reel.events.is_empty() { fail Fault { msg: "$path has nothing in it" } }
+    let patterns = cut.redact.clone()
+    for p in s.redact { patterns.push(p.clone()) }
+    let veil = Veil.new(!s.no_redact, patterns)?
+    // From all of it, because a part can end while a secret is half typed.
+    veil.learn(reel)
     reel.drop_goodbye()
     let start: Option<Moment> = if s.from is .Some(when) { .Some(Moment.parse(when)) } else { cut.from.clone() }
     let stop: Option<Moment> = if s.to is .Some(when) { .Some(Moment.parse(when)) } else { cut.to.clone() }
@@ -74,16 +85,7 @@ pub fn load_part(path: str, s: Settings, cut: Cut) -> Reel needs { std.sys.Fs } 
     if start.is_some() && from >= to { fail Fault { msg: "nothing is left between from and to" } }
     reel.trim(from, to)
     reel.tighten(seconds_to_ns(idle), speed)
-    reel
-}
-
-/// What these settings hide in `reel`.
-pub fn Settings.veil(s: Settings, cut: Cut, reel: Reel) -> Veil fails { Fault } {
-    let patterns = cut.redact.clone()
-    for p in s.redact { patterns.push(p.clone()) }
-    let veil = Veil.new(!s.no_redact, patterns)?
-    veil.learn(reel)
-    veil
+    Part { reel: move reel, veil: move veil }
 }
 
 pub fn Settings.read_cut(s: Settings) -> Cut needs { std.sys.Fs } fails { Fault } {
@@ -97,7 +99,7 @@ pub fn plan(path: str, s: Settings, cut: Cut, fps: u64, default_size: str, space
     if !(zoom >= 1.0 && zoom <= 4.0) { fail Fault { msg: "--zoom is between 1 and 4" } }
     let (width, height) = parse_size(s.size ?? cut.size ?? default_size)?
 
-    let reel = load_part(path, s, cut)?
+    let Part { reel, veil } = load_part(path, s, cut)?
 
     let theme = s.theme ?? cut.theme ?? DEFAULT_THEME
     let font = s.font ?? cut.font ?? DEFAULT_FONT
@@ -129,7 +131,6 @@ pub fn plan(path: str, s: Settings, cut: Cut, fps: u64, default_size: str, space
         shots.sort_by { a, b => std.Ord.cmp(a.at, b.at) }
     }
 
-    let veil = s.veil(cut, reel)?
     if veil.gives_away(title) { fail Fault { msg: "the title contains something redaction hides; pass another --title" } }
     let film = Film.new(move reel, move look, move cues, Shape { width, height, fps, space }, zoom.to_f32(), move shots, move veil)
     film.missing = move missing

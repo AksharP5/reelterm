@@ -354,6 +354,15 @@ def test_live_secrets_and_ending():
     assert code == 1 and "no-such-program" in told["error"] and not os.path.exists("other.cast.live")
 
 
+def test_part_that_ends_mid_secret():
+    with open("typing.cast", "w") as f:
+        print('{"version": 2, "width": 60, "height": 4}', file=f)
+        for i, letter in enumerate("$ export DB_PASSWORD=hunter2-blue"):
+            print(json.dumps([i / 10, "o", letter]), file=f)
+    _, told = alone("screen", "typing.cast", "--to", "2.55")
+    assert told["lines"][0] == "$ export DB_PASSWORD=█████", told
+
+
 tests = [value for name, value in list(globals().items()) if name.startswith("test_")]
 for test in tests:
     test()

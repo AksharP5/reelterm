@@ -14,14 +14,14 @@ A new recording is readable only by you (mode `0600`). On Windows it has the per
 
 ## Redaction
 
-`render`, `still`, `screen`, `live` and `redact` look for secrets on the finished screen, where text that was colored, wrapped or typed a letter at a time reads as one piece. When a rule finds one anywhere in the recording, Reelterm hides it everywhere, including while it's half typed.
+`render`, `still`, `screen`, `live` and `redact` look for secrets on the finished screen, where text that was colored, wrapped or typed a letter at a time reads as one piece. When a rule finds one anywhere in the recording, Reelterm hides it everywhere, including while it's half typed, cut off by the edge of a table, or half scrolled away. That holds for the whole recording, even if you film only part of it.
 
 The built-in rules cover:
 
-- keys with a known shape, from AWS, GitHub, GitLab, Slack, Google, Stripe, OpenAI, Anthropic, Groq, xAI, Perplexity, npm, PyPI, Docker, Hugging Face, SendGrid, Shopify, DigitalOcean, Linear, Notion, Supabase, Databricks and Telegram
+- keys with a known shape, from AWS, GitHub, GitLab, Slack, Google, Stripe, OpenAI, Anthropic, Groq, xAI, Perplexity, npm, PyPI, Docker, Hugging Face, SendGrid, Shopify, DigitalOcean, Linear, Notion, Supabase, Databricks, Tailscale and Telegram
 - JSON web tokens, and `Bearer` and `Basic` headers
-- PEM private keys and age keys
-- values after `password`, `secret`, `token`, `api_key` and similar names, and after flags such as `--password`
+- PEM private keys, on many lines or on one as in JSON, and age keys
+- values after `password`, `secret`, `token`, `api_key`, `SECRET_KEY` and similar names, after flags such as `--password`, and after `curl -u name:`
 - passwords and tokens in URLs
 
 Add your own with `--redact REGEX`, or `redact = [...]` in a [cut](cuts.md). If the pattern has a group, only the group is hidden:
@@ -32,7 +32,7 @@ reelterm render reel.cast --redact '\S+@corp\.example' --redact 'customer: (\w+)
 
 A film that hides something says so: `reel.mp4: 12.4 s at 1920x1080, made in 1.9 s, 2 secrets hidden`.
 
-**Watch the film before you share it.** Rules can't know that `hunter2` in the middle of a sentence is a password, or that a customer's name shouldn't be there. A match that could be an ordinary word, because it's shorter than six characters or has only letters, is hidden only where a rule found it. That way `password=blue` doesn't blank out every "blue" on screen.
+**Watch the film before you share it.** Rules can't know that `hunter2` in the middle of a sentence is a password, or that a customer's name shouldn't be there. A match that could be an ordinary word, because it's shorter than six characters or has only letters, is hidden only where a rule found it. That way `password=blue` doesn't blank out every "blue" on screen. And if a program breaks a secret over two lines itself, where the terminal didn't have to, the second line shows unless the secret is also seen whole.
 
 Rules read text. They can't see into an image that a program shows in the terminal, so check those yourself.
 
