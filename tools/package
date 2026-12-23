@@ -27,6 +27,16 @@ if [ -z "$ir" ]; then
   # Compact relocations need a glibc newer than Ubuntu 22.04 has.
   BLOOD_CPU=generic BLOOD_NO_RELR=1 blood build reelterm.main -o "$out/reelterm"
 elif [ -z "$exe" ]; then
+  # Every trap names the function it is in, relative to itself, and Intel Macs can only do that
+  # within one object file: https://github.com/anomalyco/blood/issues/179. So each file gets its own
+  # copy of the names it uses.
+  grep -h '^@\.fn_.* = hidden' "$ir"/*.ll > "$ir/names"
+  for f in "$ir"/*.ll; do
+    awk 'FNR == NR { names[$1] = substr($0, index($0, "constant")); next }
+      / = external hidden constant i8$/ && $1 in names { print $1 " = private unnamed_addr " names[$1]; next }
+      { print }' "$ir/names" "$f" > "$ir/named"
+    mv "$ir/named" "$f"
+  done
   sh "$ir/bootstrap.sh"
   mv "$ir/blood0" "$out/reelterm"
 else
@@ -35,7 +45,8 @@ else
   flags=$(sed -n 's/^cflags: //p' "$ir/MANIFEST.txt" | sed 's/-fms-runtime-lib=dll/-fms-runtime-lib=static/')
   mkdir -p "$ir/obj"
   (cd "$ir" && ls ./*.ll | xargs -P "$(nproc)" -I {} clang -c $flags {} -o obj/{}.obj && ls obj/*.obj > objects)
-  (cd "$ir" && clang -fms-runtime-lib=static -fuse-ld=lld -Wl,/Brepro -Wl,/STACK:8388608 -Wl,/OPT:REF -Wl,/OPT:SAFEICF -Wl,/DEBUG:NONE \
+  # Git Bash would take /Brepro and the like for paths.
+  (cd "$ir" && MSYS_NO_PATHCONV=1 clang -fms-runtime-lib=static -fuse-ld=lld -Wl,/Brepro -Wl,/STACK:8388608 -Wl,/OPT:REF -Wl,/OPT:SAFEICF -Wl,/DEBUG:NONE \
     --target=x86_64-pc-windows-msvc -o reelterm.exe @objects -lkernel32 -lsynchronization -lbcrypt -lws2_32 -llegacy_stdio_definitions)
   mv "$ir/reelterm.exe" "$out"
 fi
