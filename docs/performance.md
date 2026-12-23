@@ -2,6 +2,8 @@
 
 Measured on a cloud VM with 16 vCPUs (AMD EPYC) and 32 GB, on Debian 13 with FFmpeg 7.1 and nothing else running. The benchmark ran three times, and each number is the middle one. Such a machine is shared, so the three differed by up to half. Compare versions on the same machine, one run after the other.
 
+The numbers are from version 0.2.0 and the README's demo as it was then. Version 0.3.0, run in turns with 0.2.1 on another such machine, drew as many frames a second.
+
 ## Recording
 
 | | Bare terminal | Recorded |
@@ -18,7 +20,7 @@ All at 60 frames per second. "Frames only" is Reelterm drawing every frame into 
 
 | | Time | Frames per second | Peak memory |
 |---|---:|---:|---:|
-| **The README's demo, 15.9 s** | | | |
+| **The README's demo in 0.2.0, 15.9 s** | | | |
 | 1080p, frames only | 0.96 s | 989 | 74 MB |
 | 1080p, MP4 | 3.4 s | 282 | 676 MB |
 | 4K, frames only | 2.6 s | 367 | 119 MB |

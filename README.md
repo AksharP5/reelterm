@@ -19,7 +19,7 @@ Reelterm records what your terminal prints, with timing, in a small text file. T
 - **Text as your terminal draws it.** Ligatures, real italics, color emoji and accents, box drawing without gaps, and images and animations sent as Kitty graphics or Sixel. Arabic, Hebrew, Khmer, Burmese, Tibetan and the scripts of India and Sri Lanka come out joined, stacked and in the right order, even if your terminal garbles them.
 - **No dead air.** Pauses longer than a second become a second.
 - **Redaction by default.** Common tokens, keys and passwords that show on screen are blocked out of the film from their first letter. Keystrokes are never recorded.
-- **Fast.** The 16-second video above renders in [3.4 seconds at 1080p60 and 10 seconds at 4K60](docs/performance.md) on 16 cloud vCPUs. Recording adds about 50 microseconds to a keystroke.
+- **Fast.** A 16-second film like the one above renders in [3.4 seconds at 1080p60 and 10 seconds at 4K60](docs/performance.md) on 16 cloud vCPUs. Recording adds about 50 microseconds to a keystroke.
 
 Reelterm runs on Linux, macOS and Windows, and is written in [Blood](https://github.com/anomalyco/blood).
 

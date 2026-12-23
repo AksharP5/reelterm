@@ -3,7 +3,7 @@
 #
 #   irm https://raw.githubusercontent.com/AksharP5/reelterm/main/install.ps1 | iex
 #
-# $env:REELTERM_VERSION = 'v0.2.1' picks a release, and $env:REELTERM_BIN another directory.
+# $env:REELTERM_VERSION = 'v0.3.0' picks a release, and $env:REELTERM_BIN another directory.
 
 # Everything is in a block, so a download cut short runs nothing and your session keeps its settings.
 & {
