@@ -63,4 +63,4 @@ The parts, from the recording up:
 | `plan` | Settings and a cut, checked and made into a `Film`. |
 | `Film` | `advance` moves to a frame and says whether it changed, `picture` is that frame. `encode` runs FFmpeg, `y4m` writes frames to a callback. |
 
-Reelterm is 0.2, and these can change in any version.
+Reelterm is 0.3, and these can change in any version.

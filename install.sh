@@ -3,7 +3,7 @@
 #
 #   curl -fsSL https://raw.githubusercontent.com/AksharP5/reelterm/main/install.sh | sh
 #
-# REELTERM_VERSION=v0.2.1 picks a release, and REELTERM_BIN another directory.
+# REELTERM_VERSION=v0.3.0 picks a release, and REELTERM_BIN another directory.
 set -eu
 
 fail() { printf 'reelterm: %s\n' "$*" >&2; exit 1; }
