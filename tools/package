@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds the archive a release offers for this machine, in dist/. The build runs on any CPU of its
-# kind, and on Linux with any glibc from the one it is built against.
+# kind, and on Linux with glibc 2.34 or newer when it is built on Debian 12.
 set -eu
 cd "$(dirname "$0")/.."
 case "$(uname -s) $(uname -m)" in
@@ -12,7 +12,8 @@ esac
 out=dist/$name
 rm -rf "$out"
 mkdir -p "$out/completions" "$out/licenses"
-BLOOD_CPU=generic blood build reelterm.main -o "$out/reelterm"
+# Compact relocations need a glibc newer than Ubuntu 22.04 has.
+BLOOD_CPU=generic BLOOD_NO_RELR=1 blood build reelterm.main -o "$out/reelterm"
 for shell in bash zsh fish; do "$out/reelterm" --completions $shell > "$out/completions/reelterm.$shell"; done
 cp LICENSE README.md "$out"
 cp fonts/*-OFL.txt "$out/licenses"

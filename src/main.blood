@@ -134,6 +134,7 @@ priv fn do_render(file: str, output: Option<str>, s: Settings, fps: Option<u64>,
     let began = std.perf.now_ns()
     let film = plan(file, s, cut, rate, if gif { "960x540" } else { "1080p" }, .Video)?
     let length = film.frames * SECOND / rate
+    let how = ""
     if raw {
         write_y4m(mut film, path)?
     } else {
@@ -141,7 +142,10 @@ priv fn do_render(file: str, output: Option<str>, s: Settings, fps: Option<u64>,
         let total = film.frames
         let shown: u64 = 101
         let wav = "$path.sound.wav"
-        let e = Encode { path: path.clone(), crf: quality ?? 16, encoder: encoder.clone(), sound: .None }
+        let codec = if encoder is .Some(name) { name.clone() } else { find_encoder(path)? }
+        // A stand-in for the usual encoder may not play everywhere, so say which it was.
+        if encoder is .None && codec != "gif" && codec != "libx264" && codec != "libvpx-vp9" { how = " by $codec" }
+        let e = Encode { path: path.clone(), crf: quality ?? 16, encoder: codec, sound: .None }
         if (sound || cut.sound) && !gif {
             std.sys.Fs.write_atomic(wav, typing_wav(film.taps, length)?) catch { _ => fail Fault { msg: "cannot write $wav" } }
             e.sound = .Some(wav.clone())
@@ -159,7 +163,7 @@ priv fn do_render(file: str, output: Option<str>, s: Settings, fps: Option<u64>,
     let took = std.perf.now_ns() - began
     let hidden = film.hidden()
     let note = if hidden == 0 { "" } else if hidden == 1 { ", 1 secret hidden" } else { ", $hidden secrets hidden" }
-    say("$path: ${seconds(length)} s at ${film.shape.width}x${film.shape.height}, made in ${seconds(took)} s$note")
+    say("$path: ${seconds(length)} s at ${film.shape.width}x${film.shape.height}, made in ${seconds(took)} s$how$note")
 }
 
 priv fn write_y4m(mut film: Film, path: str) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Fault } {

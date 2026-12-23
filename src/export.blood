@@ -5,8 +5,8 @@ namespace reelterm
 pub struct Encode {
     pub path: str
     pub crf: u64
-    /// An FFmpeg encoder name such as `h264_nvenc`, instead of the usual software one.
-    pub encoder: Option<str>
+    /// An FFmpeg encoder name such as `h264_nvenc`; `find_encoder` picks one that works.
+    pub encoder: str
     /// A sound file to lay under the picture.
     pub sound: Option<str>
 }
@@ -26,16 +26,18 @@ priv fn ffmpeg(e: Encode, s: Shape) -> std.sys.Command needs { std.tasks.Tasks }
         return cmd
     }
     let webm = e.path.ends_with(".webm")
-    if e.encoder is .Some(name) {
-        // Hardware encoders spell quality differently; constant quality is `-cq` or `-global_quality`.
-        add_args(mut cmd, ["-c:v", name.clone()])
-        if name.contains("nvenc") { add_args(mut cmd, ["-preset", "p5", "-rc", "vbr", "-cq", "${e.crf + 3}", "-b:v", "0"]) } else { add_args(mut cmd, ["-global_quality", "${e.crf + 3}"]) }
-    } else if webm {
-        add_args(mut cmd, ["-c:v", "libvpx-vp9", "-crf", "${e.crf + 12}", "-b:v", "0", "-row-mt", "1", "-tile-columns", "2", "-deadline", "good", "-cpu-used", "4"])
-    } else {
+    add_args(mut cmd, ["-c:v", e.encoder.clone()])
+    // Every encoder has its own scale of quality. These come out close to each other.
+    match e.encoder {
         // Left alone x264 runs half again as many threads as there are cores. One each is no
         // slower beside the drawing and takes a fifth less memory.
-        add_args(mut cmd, ["-threads", "${std.tasks.Tasks.width()}", "-c:v", "libx264", "-preset", "veryfast", "-crf", "${e.crf}"])
+        "libx264" => add_args(mut cmd, ["-threads", "${std.tasks.Tasks.width()}", "-preset", "veryfast", "-crf", "${e.crf}"])
+        "libvpx-vp9" => add_args(mut cmd, ["-crf", "${e.crf + 12}", "-b:v", "0", "-row-mt", "1", "-tile-columns", "2", "-deadline", "realtime", "-cpu-used", "5"])
+        "libsvtav1" => add_args(mut cmd, ["-crf", "${e.crf + 12}", "-preset", "9"])
+        // These two only take a rate: a tenth of a bit for each pixel is plenty for text.
+        "libopenh264" | "h264_videotoolbox" => add_args(mut cmd, ["-b:v", "${s.width * s.height * s.fps / 10}"])
+        name if name.contains("nvenc") => add_args(mut cmd, ["-preset", "p5", "-rc", "vbr", "-cq", "${e.crf + 3}", "-b:v", "0"])
+        _ => add_args(mut cmd, ["-global_quality", "${e.crf + 3}"])
     }
     add_args(mut cmd, ["-pix_fmt", "yuv420p"])
     add_args(mut cmd, bt709)
@@ -45,6 +47,30 @@ priv fn ffmpeg(e: Encode, s: Shape) -> std.sys.Command needs { std.tasks.Tasks }
     }
     std.sys.arg(mut cmd, e.path)
     cmd
+}
+
+/// What `ffmpeg` answers to these arguments, or nothing if it is missing or fails.
+priv fn ask_ffmpeg(args: [str]) -> Option<str> needs { std.sys.Process } {
+    let cmd = std.sys.command("ffmpeg")
+    add_args(mut cmd, args)
+    let out = (try std.sys.Process.run(cmd)).ok() ?? return .None
+    if out.status is .Code { code: 0 } { .Some(out.stdout) } else { .None }
+}
+
+/// The encoder to use for a file at `path`. Some systems ship an FFmpeg without x264, and list
+/// encoders that only work once a codec is installed, so a second choice is tried before it is used.
+pub fn find_encoder(path: str) -> str needs { std.sys.Process } fails { Fault } {
+    let .Some(list) = ask_ffmpeg(["-v", "error", "-encoders"]) else {
+        fail Fault { msg: "cannot run ffmpeg, which writes the video; install it, or render to .y4m" }
+    }
+    if path.ends_with(".gif") { return "gif" }
+    let choices: Vec<str> = if path.ends_with(".webm") { ["libvpx-vp9", "libsvtav1"] } else { ["libx264", "h264_videotoolbox", "libopenh264", "libsvtav1", "libvpx-vp9"] }
+    for i in 0..choices.len() {
+        let name: str = choices[i]
+        if !list.contains(" $name ") { continue }
+        if i == 0 || ask_ffmpeg(["-v", "error", "-f", "lavfi", "-i", "color=s=640x360:d=0.1", "-pix_fmt", "yuv420p", "-c:v", name.clone(), "-f", "null", "-"]).is_some() { return name.clone() }
+    }
+    fail Fault { msg: "this ffmpeg has no encoder for $path; install one with libx264, or name one with --encoder" }
 }
 
 /// A frame on its way to FFmpeg, and how many times in a row it is shown.
@@ -59,7 +85,7 @@ priv fn develop(e: Encode, s: Shape, ready: std.sync.Channel<Sheet>, spare: std.
     let pipe = std.sys.spawn_stdin(ffmpeg(e, s)) catch {
         _ => {
             std.sync.Channel.close(spare)
-            return "cannot run ffmpeg, which writes the video; install it, or render to .y4m"
+            return "cannot run ffmpeg"
         }
     }
     let whole = true
