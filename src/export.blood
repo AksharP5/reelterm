@@ -15,6 +15,8 @@ priv fn add_args(mut cmd: std.sys.Command, args: [str]) { for a in args { std.sy
 
 priv fn ffmpeg(e: Encode, s: Shape) -> std.sys.Command needs { std.tasks.Tasks } {
     let cmd = std.sys.command("ffmpeg")
+    // Said to be a file, or a name with a colon in it is taken for an address.
+    let film = "file:${e.path}"
     let bt709: [str; 8] = ["-color_range", "tv", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"]
     add_args(mut cmd, ["-v", "error", "-nostdin", "-y", "-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", "${s.width}x${s.height}", "-r", "${s.fps}"])
     add_args(mut cmd, bt709)
@@ -22,7 +24,7 @@ priv fn ffmpeg(e: Encode, s: Shape) -> std.sys.Command needs { std.tasks.Tasks }
     if e.sound is .Some(path) { add_args(mut cmd, ["-i", path.clone()]) }
     if e.path.ends_with(".gif") {
         add_args(mut cmd, ["-vf", "split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle"])
-        std.sys.arg(mut cmd, e.path)
+        std.sys.arg(mut cmd, film)
         return cmd
     }
     let webm = e.path.ends_with(".webm")
@@ -45,7 +47,7 @@ priv fn ffmpeg(e: Encode, s: Shape) -> std.sys.Command needs { std.tasks.Tasks }
     if e.sound.is_some() {
         add_args(mut cmd, ["-c:a", if webm { "libopus" } else { "aac" }, "-b:a", "160k", "-shortest"])
     }
-    std.sys.arg(mut cmd, e.path)
+    std.sys.arg(mut cmd, film)
     cmd
 }
 

@@ -4,7 +4,7 @@ the terminal comes back as it was, everything they do gets through, and secrets 
 
     tests/sessions.py path/to/reelterm
 """
-import base64, fcntl, hashlib, json, os, pty, re, select, signal, struct, subprocess, sys, tempfile, termios, time, tty, zlib
+import base64, fcntl, hashlib, json, os, pty, re, select, shutil, signal, struct, subprocess, sys, tempfile, termios, time, tty, zlib
 
 REELTERM = os.path.abspath(sys.argv[1])
 work = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
@@ -361,6 +361,24 @@ def test_part_that_ends_mid_secret():
             print(json.dumps([i / 10, "o", letter]), file=f)
     _, told = alone("screen", "typing.cast", "--to", "2.55")
     assert told["lines"][0] == "$ export DB_PASSWORD=█████", told
+
+
+def test_files_are_safe():
+    t = Terminal(REELTERM, "record", "sizeless.cast", "-c", "stty size", rows=0, cols=0)
+    assert t.finish() == 0 and alone("screen", "sizeless.cast")[1]["lines"][0] == "26 90"
+    whole = output("sizeless.cast")
+    code, told = alone("redact", "sizeless.cast", "-o", "./sizeless.cast")
+    assert code == 1 and "another file" in told["error"] and output("sizeless.cast") == whole, told
+    with open("precious.mp4", "w") as f:
+        f.write("precious")
+    code, told = alone("record", "precious.mp4", "-c", "echo hi")
+    assert code == 1 and "--force" in told["error"] and not os.path.exists("precious.cast"), told
+    with open("torn.cast", "wb") as f:
+        f.write('{"version":2,"width":20,"height":2}\n[0.1,"o","caf\u00e9"]\n[0.2,"o"," caf\u00e9'.encode()[:-1])
+    assert alone("screen", "torn.cast")[1]["lines"][0] == "caf\u00e9"
+    if shutil.which("ffmpeg"):
+        code, told = alone("render", "torn.cast", "-o", "at 12:30.gif", "--size", "320x180")
+        assert code == 0 and os.path.getsize("at 12:30.gif") > 0, told
 
 
 tests = [value for name, value in list(globals().items()) if name.startswith("test_")]
