@@ -6,9 +6,10 @@
 ///     env NAME=value      added to an otherwise bare environment
 ///     run cargo test      type a line, then enter
 ///     type git st         type without entering
-///     key tab             press a key: enter, tab, up, ctrl-c, ... `key down 3` repeats
+///     key tab             press a key: enter, tab, up, ctrl-c, y, ... `key down 3` repeats
+///     key down until api  press it until a line on screen has this pattern
 ///     wait 1.5            seconds
-///     until 12 passed     wait for a pattern in what appeared since the last key
+///     until 12 passed     wait for a pattern in a line that changed since the last key
 ///     patience 300        how long until waits before the take has failed, 60 unless it says
 ///     mark fixed          name this moment
 ///     pace 1.4            type this much faster from here on
@@ -17,6 +18,8 @@ namespace reelterm
 priv enum Step {
     Type(str)
     Press { bytes: str, times: u64 }
+    /// Presses a key until the pattern is on screen, which it may be before the first press.
+    Seek { key: str, bytes: str, pattern: regex.Matcher, text: str }
     Wait(u64)
     Until { pattern: regex.Matcher, text: str }
     Patience(u64)
@@ -60,11 +63,17 @@ priv fn key_bytes(name: str) -> Option<str> {
         "pageup" => .Some("\x1b[5~")
         "pagedown" => .Some("\x1b[6~")
         "delete" => .Some("\x1b[3~")
-        _ => .None
+        // Any other character is its own key.
+        _ => if name.char_count() == 1 { .Some(name.clone()) } else { .None }
     }
 }
 
 priv fn needs_arg(number: u64, word: str, want: str) -> Fault { Fault { msg: "line $number: '$word' needs $want" } }
+
+priv fn read_pattern(number: u64, word: str, text: str) -> regex.Matcher fails { Fault } {
+    if text.is_empty() { fail needs_arg(number, word, "a pattern") }
+    regex.Matcher.compile(text, regex.CompileOptions { budget: .Runtime }) catch { _ => fail needs_arg(number, word, "a pattern; '$text' is not a valid one") }
+}
 
 priv fn Take.read_line(mut t: Take, number: u64, line: str) fails { Fault } {
     let cut = line.find(" ") ?? line.len()
@@ -93,7 +102,12 @@ priv fn Take.read_line(mut t: Take, number: u64, line: str) fails { Fault } {
         }
         "key" => {
             let words = rest.split(" ")
-            let .Some(bytes) = key_bytes(words[0]) else { fail needs_arg(number, word, "a key such as enter, up or ctrl-c") }
+            let .Some(bytes) = key_bytes(words[0]) else { fail needs_arg(number, word, "a key such as enter, up, ctrl-c or y") }
+            if words.len() > 1 && words[1] == "until" {
+                let text = rest[words[0].len()..].trim()["until".len()..].trim().clone()
+                t.steps.push(Order { number, step: .Seek { key: words[0].clone(), bytes, pattern: read_pattern(number, "key ${words[0]} until", text)?, text } })
+                return
+            }
             let times: u64 = if words.len() > 1 { std.num.parse_u64(words[1]) ?? fail needs_arg(number, word, "a count after the key") } else { 1 }
             t.steps.push(Order { number, step: .Press { bytes, times } })
         }
@@ -102,8 +116,7 @@ priv fn Take.read_line(mut t: Take, number: u64, line: str) fails { Fault } {
             t.steps.push(Order { number, step: .Wait(seconds_to_ns(seconds)) })
         }
         "until" => {
-            let pattern = regex.Matcher.compile(rest, regex.CompileOptions { budget: .Runtime }) catch { _ => fail needs_arg(number, word, "a pattern") }
-            t.steps.push(Order { number, step: .Until { pattern: move pattern, text: rest.clone() } })
+            t.steps.push(Order { number, step: .Until { pattern: read_pattern(number, word, rest)?, text: rest.clone() } })
         }
         "patience" => {
             let seconds = std.num.parse_f64(rest) ?? fail needs_arg(number, word, "seconds")
@@ -165,6 +178,35 @@ pub fn Rehearsal.listen(mut s: Rehearsal, mut child: pty.Pty, span: u64, done: (
     }
 }
 
+/// Presses a key as the program on screen wants it.
+priv fn Rehearsal.press(mut s: Rehearsal, mut child: pty.Pty, bytes: str, span: u64)
+    needs { SharedMemory, pty.PtySys, std.os.Libc, std.sys.Fs } fails { std.sys.IoError } {
+    // Full-screen programs ask for arrows in their other spelling.
+    if bytes.len() == 3 && bytes.starts_with("\x1b[") && s.term.modes().app_cursor {
+        child.write_all("\x1bO${bytes[2..]}")?
+    } else {
+        child.write_all(bytes)?
+    }
+    s.listen(mut child, span) { _ => false }?
+}
+
+/// Listens until the program has had nothing to say for `quiet`, for `most` at the longest.
+priv fn Rehearsal.settle(mut s: Rehearsal, mut child: pty.Pty, quiet: u64, most: u64)
+    needs { SharedMemory, pty.PtySys, std.os.Libc, std.sys.Fs } fails { std.sys.IoError } {
+    let until = std.perf.now_ns() + most
+    while !s.ended && std.perf.now_ns() < until {
+        let before = s.capture.count
+        s.listen(mut child, quiet) { _ => false }?
+        if s.capture.count == before { break }
+    }
+}
+
+priv fn Rehearsal.shows(s: Rehearsal, pattern: regex.Matcher) -> bool {
+    let found = false
+    each_line(s.term, Set.new()) { l => if pattern.captures(l.text).is_some() { found = true } }
+    found
+}
+
 /// How long a person takes to reach the next key: quick inside a word, slower between words. The
 /// sequence is fixed, so a take types the same way every time.
 @overflow(wrap)
@@ -199,7 +241,10 @@ pub fn Take.perform(t: Take, path: str, title: str)
         let patience = PATIENCE
         let known: Set<vt.RowKey> = Set.new()
         for line in t.steps {
-            if s.ended { fail Fault { msg: "line ${line.number}: the program had already exited. The screen:\n${last_screen(load(path)?)?}" } }
+            if s.ended {
+                s.capture.flush(file)?
+                fail Fault { msg: "line ${line.number}: the program had already exited. The screen:\n${last_screen(load(path)?)?}" }
+            }
             match line.step {
                 .Type(text) => {
                     for c in text.chars() {
@@ -212,13 +257,24 @@ pub fn Take.perform(t: Take, path: str, title: str)
                     known = Set.new()
                     for row in 0..t.rows { known.insert(s.term.row_key(row)) }
                     for _ in 0..times {
-                        // Full-screen programs ask for arrows in their other spelling.
-                        if bytes.len() == 3 && bytes.starts_with("\x1b[") && s.term.modes().app_cursor {
-                            child.write_all("\x1bO${bytes[2..]}")?
-                        } else {
-                            child.write_all(bytes)?
-                        }
-                        s.listen(mut child, if times > 1 { 130 * MILLI } else { 30 * MILLI }) { _ => false }?
+                        s.press(mut child, bytes, if times > 1 { 130 * MILLI } else { 30 * MILLI })?
+                    }
+                }
+                .Seek { key, bytes, pattern, text } => {
+                    let until = std.perf.now_ns() + patience
+                    let pressed: u64 = 0
+                    while !s.ended && !s.shows(pattern) {
+                        // At the end of a list, one more press changes nothing.
+                        let before = s.term.format_vt(0)
+                        s.press(mut child, bytes, 130 * MILLI)?
+                        pressed += 1
+                        s.listen(mut child, SECOND) { term => term.format_vt(0) != before }?
+                        s.settle(mut child, 40 * MILLI, SECOND)?
+                        let moved = s.term.format_vt(0) != before
+                        if (moved || pressed < 3) && std.perf.now_ns() < until { continue }
+                        if s.shows(pattern) { break }
+                        s.capture.flush(file)?
+                        fail Fault { msg: "line ${line.number}: '$text' did not appear after pressing $key $pressed times. The screen:\n${last_screen(load(path)?)?}" }
                     }
                 }
                 .Wait(span) => s.listen(mut child, span) { _ => false }?
