@@ -114,6 +114,9 @@ pub fn Survey.of(reel: Reel) -> Survey {
             if lines == 1 && a.top == cursor.row && cursor.visible {
                 a.right = std.num.min(cursor.col + 6, t.cols())
                 a.left = std.num.min(a.left, cursor.col)
+            } else if cursor.visible {
+                // A status line is not the place to look when the cursor is at work elsewhere.
+                a = a.join(Area { left: cursor.col, right: cursor.col + 1, top: cursor.row, bottom: cursor.row + 1 })
             }
             beats.push(Beat { at, area: a })
         }
