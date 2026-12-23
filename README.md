@@ -16,7 +16,7 @@ Reelterm records what your terminal prints, with timing, in a small text file. T
 
 - **A camera that follows the work.** It moves closer while you type and backs out when a whole screen changes. You don't place keyframes, but [you can](docs/cuts.md#shots).
 - **Any look, after the fact.** Six themes, two bundled fonts, any installed font, 720p to 4K, square and vertical.
-- **Text as your terminal draws it.** Ligatures, real italics, color emoji and accents, box drawing without gaps, and images and animations sent as Kitty graphics or Sixel. Arabic, Hebrew and the scripts of India come out joined, stacked and in the right order, even if your terminal garbles them.
+- **Text as your terminal draws it.** Ligatures, real italics, color emoji and accents, box drawing without gaps, and images and animations sent as Kitty graphics or Sixel. Arabic, Hebrew, Khmer, Burmese, Tibetan and the scripts of India and Sri Lanka come out joined, stacked and in the right order, even if your terminal garbles them.
 - **No dead air.** Pauses longer than a second become a second.
 - **Redaction by default.** Common tokens, keys and passwords that show on screen are blocked out of the film from their first letter. Keystrokes are never recorded.
 - **Fast.** The 16-second video above renders in [3.4 seconds at 1080p60 and 10 seconds at 4K60](docs/performance.md) on 16 cloud vCPUs. Recording adds about 50 microseconds to a keystroke.
@@ -152,7 +152,6 @@ Recordings are [asciicast](https://docs.asciinema.org/manual/asciicast/v2/) file
 
 - Emoji come from a color font on your system: Segoe UI Emoji on Windows, Apple Color Emoji on macOS, and usually Noto Color Emoji on Linux.
 - Windows removes images from a program's output before Reelterm can record them. Recordings with images made on Linux or macOS film normally there.
-- Sinhala, Khmer, Burmese and Tibetan letters are drawn side by side instead of stacked.
 - Redaction is pattern matching. It misses secrets that look like ordinary words. [Watch the film before you share it.](docs/privacy.md)
 - FFmpeg writes the compressed formats. Without it you get PNG and Y4M. If yours has no H.264 encoder, as on Fedora, an `.mp4` holds AV1.
 - Building from source on Debian 13 fails, because of [a Blood bug](https://github.com/anomalyco/blood/issues/391). The installed binary works there.
