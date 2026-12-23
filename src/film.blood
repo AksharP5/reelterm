@@ -25,6 +25,8 @@ pub struct Film {
     /// Length in frames.
     pub frames: u64
     priv reel: Reel
+    /// The characters no font has, which show as boxes.
+    pub missing: str = ""
     priv next: u64
     priv term: vt.Terminal
     priv playing: Vec<Playing>

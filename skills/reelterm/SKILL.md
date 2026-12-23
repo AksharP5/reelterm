@@ -77,6 +77,7 @@ One picture of 12 moments, evenly spaced; `--json` gives the time of each. Pass 
 **Done when** you have looked at the sheet and each of these holds:
 
 - Text is large enough to read at the size it will be shown. If not, record a smaller grid; 80x24 or less reads best.
+- No character shows as a box. `missing_characters` in the answer names the ones that no installed font has; on a server, install Noto fonts.
 - Nothing private is on screen: usernames, paths, hosts, tokens. Redaction only knows common patterns.
 - The first and last pictures say what the demo is about.
 

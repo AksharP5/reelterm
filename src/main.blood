@@ -132,6 +132,10 @@ priv fn say(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(text) }
 
 priv fn print(text: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out_or_broken_pipe("$text\n") }
 
+priv fn Film.warn(f: Film) needs { std.sys.Stdio } {
+    if !f.missing.is_empty() { say("no installed font has ${f.missing}, so boxes show instead") }
+}
+
 /// `a/b.cast` with its extension swapped for `ending`.
 priv fn beside(path: str, ending: str) -> str {
     let stem = if path.ends_with(".cast") { path[..path.len() - 5].clone() } else { path.clone() }
@@ -226,6 +230,7 @@ priv fn render(file: str, output: Option<str>, move s: Settings, fps: Option<u64
     if rate < 1 || rate > 240 { fail Fault { msg: "--fps is between 1 and 240" } }
     let began = std.perf.now_ns()
     let film = plan(file, s, cut, rate, if gif { "960x540" } else { "1080p" }, .Video)?
+    film.warn()
     let length = film.frames * SECOND / rate
     let codec: Option<str> = .None
     if raw {
@@ -261,6 +266,7 @@ priv fn render(file: str, output: Option<str>, move s: Settings, fps: Option<u64
         fps: rate
         encoder: codec
         secrets_hidden: film.hidden()
+        missing_characters: film.missing.clone()
         took: json_seconds(std.perf.now_ns() - began)
     }
 }
@@ -303,6 +309,7 @@ priv fn do_still(file: str, at: Option<str>, sheet: Option<u64>, output: Option<
     let path = output ?? beside(file, ".png")
     let cut = s.read_cut()?
     let film = plan(file, s, cut, 60, "1080p", .Rgb)?
+    film.warn()
     let last = film.frames - 1
     if at is .Some(text) {
         let when = film.find(Moment.parse(text))?
@@ -337,7 +344,7 @@ priv fn do_still(file: str, at: Option<str>, sheet: Option<u64>, output: Option<
         std.sys.Fs.write_atomic(path, png)?
     } catch { _ => fail Fault { msg: "cannot write $path" } }
     let told = if count == 1 { path.clone() } else { "$path: ${std.text.join([seconds(seconds_to_ns(t)) for t in times], ", ")} s" }
-    answer(json, Pictured { image: path.clone(), at: move times, width, height, secrets_hidden: film.hidden() }, told)
+    answer(json, Pictured { image: path.clone(), at: move times, width, height, secrets_hidden: film.hidden(), missing_characters: film.missing.clone() }, told)
 }
 
 /// What `reel` shows at `when`.
