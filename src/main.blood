@@ -25,6 +25,27 @@ priv enum Do {
         @cli.Command(help: "Answer with one JSON object")
         json: bool
     }
+    @cli.Command(help: "Perform a session one call at a time, seeing the screen after each")
+    Live {
+        @cli.Command(positional: true, value_name: "FILE", help: "The recording. The first call opens a session on it, the next ones carry on")
+        file: str
+        @cli.Command(positional: true, value_name: "LINE", help: "What to do, as lines of a take: 'run git status', 'key down', 'until > $'")
+        lines: Vec<str>
+        @cli.Command(help: "Close the session, and keep the recording")
+        end: bool
+        @cli.Command(value_name: "TEXT", help: "Title shown above the terminal in films, in the first call")
+        title: Option<str>
+        @cli.Command(help: "Start over, and replace FILE")
+        force: bool
+        @cli.Command(help: "Answer with one JSON object")
+        json: bool
+    }
+    /// What `live` starts in the background.
+    @cli.Command(hidden: true)
+    LiveHost {
+        @cli.Command(positional: true)
+        file: str
+    }
     @cli.Command(help: "Turn a recording into a video")
     Render {
         @cli.Command(positional: true, value_name: "FILE", help: "An asciicast recording, v2 or v3")
@@ -169,11 +190,7 @@ priv fn do_record(file: Option<str>, command: Option<str>, take: Option<str>, gr
         let ended = record(RecordOptions { path: path.clone(), command: command.clone(), title: title.clone(), grid: size })?
         // A recorded command's own result matters to whatever ran us; how a shell was left does not.
         if command.is_some() {
-            status = .Some(match ended {
-                .Exited(code) => code.to_u8().to_u64()
-                .Signaled(n) => (128 + n).to_u8().to_u64()
-                .Unknown => 1
-            })
+            status = .Some(exit_code(ended))
         }
     }
     if !json { say(if (status ?? 0) == 0 { "saved $path" } else { "saved $path; the command exited with ${status ?? 0}" }) }
@@ -323,20 +340,37 @@ priv fn do_still(file: str, at: Option<str>, sheet: Option<u64>, output: Option<
     answer(json, Pictured { image: path.clone(), at: move times, width, height, secrets_hidden: film.hidden() }, told)
 }
 
+/// What `reel` shows at `when`.
+priv fn shown(reel: Reel, veil: Veil, when: u64) -> Shown {
+    let t = reel.terminal()
+    for e in reel.events { if e.at <= when { e.what.play(mut t) } }
+    let c = t.cursor()
+    let cursor = Cursor { row: c.row, column: c.col, visible: c.visible && t.modes().cursor_visible }
+    Shown { at: json_seconds(when), columns: t.cols(), rows: t.rows(), lines: screen_lines(t, veil.masks(t)), cursor, secrets_hidden: veil.found() }
+}
+
 priv fn do_screen(file: str, at: Option<str>, s: Settings, json: bool) needs { std.sys.Fs, std.sys.Stdio } fails { Fault } {
     let cut = s.read_cut()?
     let reel = load_part(file, s, cut)?
     let when = if at is .Some(text) { Moment.parse(text).find(reel)? } else { reel.duration() }
     if when > reel.duration() { fail Fault { msg: "the film's last change is at ${seconds(reel.duration())} s" } }
-    let veil = s.veil(cut, reel)?
-    let t = reel.terminal()
-    for e in reel.events { if e.at <= when { e.what.play(mut t) } }
-    let lines = screen_lines(t, veil.masks(t))
-    if !json { return print(screen_text(move lines)) }
-    let c = t.cursor()
-    let cursor = Cursor { row: c.row, column: c.col, visible: c.visible && t.modes().cursor_visible }
-    let shown = Shown { at: json_seconds(when), columns: t.cols(), rows: t.rows(), lines: move lines, cursor, secrets_hidden: veil.found() }
-    print(std.json.encode(shown))
+    let found = shown(reel, s.veil(cut, reel)?, when)
+    print(if json { std.json.encode(found) } else { screen_text(found.lines) })
+}
+
+priv fn do_live(path: str, lines: Vec<str>, end: bool, title: str, force: bool, json: bool)
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock } fails { Fault } {
+    if film_ending(path) is .Some(ending) {
+        fail Fault { msg: "give live a recording's name, such as ${path[..path.len() - ending.len()]}.cast, and film it afterwards with render" }
+    }
+    let session = call_live(path, Call { lines: std.text.join(lines, "\n"), title: title.clone(), end, force })?
+    let reel = load(path)?
+    let veil = Veil.new(true, [])?
+    veil.learn(reel)
+    let screen = shown(reel, veil, reel.duration())
+    if json { return print(std.json.encode(Performed { recording: path.clone(), open: session.open, status: session.status, screen })) }
+    print(screen_text(screen.lines))
+    if !session.open { say(if session.status is .Some(code) { "saved $path; the program exited with $code" } else { "saved $path" }) }
 }
 
 priv fn do_redact(file: str, output: Option<str>, patterns: [str], json: bool) needs { std.sys.Fs, std.sys.Stdio } fails { Fault } {
@@ -428,6 +462,8 @@ priv fn run(args: Vec<str>) -> u8
     }
     match move what {
         .Record { file, command, take, grid, title, cut, force, json } => return do_record(file, command, take, grid, title ?? "", cut, force, json)?
+        .Live { file, lines, end, title, force, json } => do_live(file, lines, end, title ?? "", force, json)?
+        .LiveHost { file } => host_live(file) catch { e => fail Fault { msg: "$e" } }
         .Render { file, output, settings, fps, sound, quality, encoder, json } => {
             let made = render(file, output, settings, fps, sound, quality, encoder, json)?
             answer(json, made, made.told())

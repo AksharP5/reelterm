@@ -85,7 +85,16 @@ reelterm record demo.mp4 --take demo.take
 
 ### With a coding agent
 
-Every command works without a terminal, and answers in JSON with `--json`. An agent can also check its own work: `reelterm screen` prints a moment as text, `reelterm still --sheet 12` puts a whole film in one picture, and a take that goes wrong shows the screen it got stuck on. Teach yours with the [skill](skills/reelterm/SKILL.md), or tell it to run `reelterm guide`:
+An agent can run any program, watch it, and film what it did. Each call to `reelterm live` presses some keys in the same session and prints the screen, so the next call can depend on what is there:
+
+```console
+$ reelterm live demo.cast 'shell lazygit'
+$ reelterm live demo.cast 'key down' 'key space' 'mark staged'
+$ reelterm live demo.cast --end
+$ reelterm render demo.cast -o demo.mp4 --json
+```
+
+Every command works without a terminal, and answers in JSON with `--json`. An agent can check the film too: `reelterm screen` prints a moment as text, and `reelterm still --sheet 12` puts the whole film in one picture. Teach yours with the [skill](skills/reelterm/SKILL.md), or tell it to run `reelterm guide`:
 
 ```sh
 npx skills add AksharP5/reelterm
@@ -113,6 +122,7 @@ All six are the same moment of the same recording. A theme is 21 colors, and [yo
 | Command | What it does |
 |---|---|
 | `record [FILE]` | Records your shell (PowerShell on Windows). With a film's name, films it too. `-c 'cargo test'` records one command, run by `sh` or on Windows by `cmd`, and passes on its exit status, with or without a terminal. `--take FILE` performs a [script](docs/takes.md) instead of recording you. |
+| `live FILE [LINE...]` | Performs lines of a [take](docs/takes.md#one-call-at-a-time) in a session that stays open between calls, and prints the screen after each. |
 | `render FILE` | Makes an `.mp4`, `.webm`, `.mov`, `.mkv`, `.gif` or `.y4m`. `-o -` writes raw frames to a pipe. |
 | `still FILE` | Saves one moment as a PNG, or several in one with `--sheet 12`. |
 | `screen FILE` | Prints what one moment shows, as text. |

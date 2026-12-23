@@ -1,0 +1,196 @@
+/// `reelterm live`: a session performed one call at a time, for whoever has to look at the screen
+/// before knowing what to press next.
+///
+/// The first call starts this program again in the background, as the host. It runs the session and
+/// records it. The two meet in a folder beside the recording that only its owner can open:
+///
+///     host   locked for as long as the host is alive
+///     call   locked for as long as a call is
+///     do     what a call asks for; gone once the host has read it
+///     said   the host's answer
+namespace reelterm
+
+@derive(std.Json)
+priv struct Ask { id: u64, lines: str, title: str, end: bool }
+
+@derive(std.Json)
+priv struct Said { id: u64, error: Option<str>, open: bool, status: Option<u64> }
+
+/// How long a session is kept for a next call.
+priv const ABANDONED: u64 = 1800 * SECOND
+/// How long a program may be silent before its screen is taken to be finished, and how long to
+/// wait for that.
+priv const QUIET: u64 = 150 * MILLI
+priv const RESTLESS: u64 = 2 * SECOND
+/// How long the host may take to start.
+priv const START: u64 = 10 * SECOND
+
+pub fn exit_code(ended: pty.ExitStatus) -> u64 {
+    match ended {
+        .Exited(code) => code.to_u8().to_u64()
+        .Signaled(n) => (128 + n).to_u8().to_u64()
+        .Unknown => 1
+    }
+}
+
+/// The host's side: performs what the calls ask until the program exits, a call ends it, or no
+/// call has come for long enough.
+pub fn host_live(path: str)
+    needs { SharedMemory, pty.PtySys, std.os.Libc, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { std.sys.IoError } {
+    let dir = "$path.live"
+    let alive = std.sys.Fs.open("$dir/host", .ReadWriteCreate)?
+    defer { let _ = try std.sys.Fs.close(move alive) }
+    std.sys.Fs.lock(alive, .Exclusive)?
+    let ask = next_ask(dir) ?? return
+    let take = Take.parse(ask.lines) catch { _ => return }
+    let session = Session.open(take, path, ask.title) catch {
+        Fault { msg } => {
+            say_back(dir, Said { id: ask.id, error: .Some(msg), open: false, status: .None })
+            return
+        }
+    }
+    session.live.until_file = "$dir/do"
+    loop {
+        let error: Option<str> = .None
+        for line in take.steps {
+            session.step(line) catch { Fault { msg } => error = .Some(msg) }
+            if error.is_some() || session.live.interrupted() { break }
+        }
+        let _ = try session.rest(QUIET, RESTLESS)
+        if ask.end || session.live.ended {
+            let status = session.close()
+            let said = Said { id: ask.id, error, open: false, status: .None }
+            if status is .Some(ended) { said.status = .Some(exit_code(ended)) }
+            return say_back(dir, said)
+        }
+        say_back(dir, Said { id: ask.id, error, open: true, status: .None })
+        let until = std.perf.now_ns() + ABANDONED
+        while !session.live.interrupted() {
+            if std.perf.now_ns() >= until {
+                let _ = session.close()
+                return
+            }
+            if session.live.ended { std.sys.Clock.sleep(std.time.nanos(LOOK)) } else { let _ = try session.rest(SECOND, SECOND) }
+        }
+        if next_ask(dir) is .Some(next) {
+            take = Take.parse(next.lines) catch { _ => Take {} }
+            ask = move next
+        } else {
+            take = Take {}
+        }
+    }
+}
+
+priv fn next_ask(dir: str) -> Option<Ask> needs { std.sys.Fs } {
+    let text = (try std.sys.Fs.read_text("$dir/do")).ok() ?? return .None
+    let _ = try std.sys.Fs.remove("$dir/do")
+    (try std.json.decode<Ask>(text)).ok()
+}
+
+priv fn say_back(dir: str, said: Said) needs { std.sys.Fs } {
+    let _ = try std.sys.Fs.write_atomic("$dir/said", std.json.encode(said))
+}
+
+/// Whether someone else holds the lock at `path`.
+priv fn is_held(path: str) -> bool needs { std.sys.Fs } {
+    let file = (try std.sys.Fs.open(path, .ReadWrite)).ok() ?? return false
+    let got = try std.sys.Fs.lock(file, .ExclusiveNonBlocking)
+    let _ = try std.sys.Fs.close(move file)
+    got.is_err()
+}
+
+pub struct Call { pub lines: str, pub title: str, pub end: bool, pub force: bool }
+
+pub struct Answered { pub open: bool, pub status: Option<u64> }
+
+/// The caller's side: opens a session on `path` unless there is one, has it do what `c` says, and
+/// waits for that.
+pub fn call_live(path: str, c: Call) -> Answered
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Fault } {
+    let take = Take.parse(c.lines)?
+    let dir = "$path.live"
+    let _ = try std.sys.Fs.create_dir_mode(dir, 0o700)
+    let turn = std.sys.Fs.open("$dir/call", .ReadWriteCreate) catch { _ => fail Fault { msg: "cannot write $dir" } }
+    // The program on screen may be git, which has no business with this folder.
+    let _ = try std.sys.Fs.write_atomic("$dir/.gitignore", "*\n")
+    if (try std.sys.Fs.lock(turn, .ExclusiveNonBlocking)).is_err() {
+        let _ = try std.sys.Fs.close(move turn)
+        fail Fault { msg: "another call on $path is still working" }
+    }
+    let told = try { converse(path, dir, c, take)? } catch {
+        e => {
+            let _ = try std.sys.Fs.close(move turn)
+            if !is_held("$dir/host") { let _ = try std.sys.Fs.remove_tree(dir) }
+            fail e
+        }
+    }
+    let _ = try std.sys.Fs.close(move turn)
+    if !told.open { let _ = try std.sys.Fs.remove_tree(dir) }
+    if told.error is .Some(msg) { fail Fault { msg } }
+    Answered { open: told.open, status: told.status }
+}
+
+priv fn converse(path: str, dir: str, c: Call, take: Take) -> Said
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Fault } {
+    let open = is_held("$dir/host")
+    if open && c.force {
+        let _ = hear_back(path, dir, ask_host(dir, "", "", true)?)?
+        open = false
+    }
+    if open && take.opens { fail Fault { msg: "$path is already open; size, shell and env only work in the first call (--force starts over)" } }
+    if !open {
+        if c.end { fail Fault { msg: "no session is open on $path" } }
+        if !c.force && (std.sys.Fs.exists(path) ?? true) {
+            fail Fault { msg: "$path exists and no session is open on it; pass --force to replace it" }
+        }
+    }
+    let id = ask_host(dir, c.lines, c.title, c.end)?
+    if !open {
+        try {
+            let host = std.sys.command(std.sys.Process.self_path()?)
+            host.args = ["live-host", path.clone()]
+            let child = std.sys.spawn_io(host, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true })?
+            match child.detach() {
+                .Ok(_) => {}
+                .Err(stuck) => {
+                    let std.sys.IoDetachError { child: left, error } = move stuck
+                    left.abort()
+                    fail error
+                }
+            }
+        } catch { e => fail Fault { msg: "cannot start a session in the background: $e" } }
+    }
+    hear_back(path, dir, id)?
+}
+
+/// Leaves the host a call, and answers its number.
+priv fn ask_host(dir: str, lines: str, title: str, end: bool) -> u64 needs { std.sys.Fs } fails { Fault } {
+    let ask = Ask { id: std.perf.now_ns(), lines: lines.clone(), title: title.clone(), end }
+    std.sys.Fs.write_atomic("$dir/do", std.json.encode(ask)) catch { _ => fail Fault { msg: "cannot write to $dir" } }
+    ask.id
+}
+
+priv fn last_said(dir: str) -> Option<Said> needs { std.sys.Fs } {
+    let text = (try std.sys.Fs.read_text("$dir/said")).ok() ?? return .None
+    (try std.json.decode<Said>(text)).ok()
+}
+
+/// Waits for the host's answer to call `id`, and if that was its last, for the host to be gone.
+priv fn hear_back(path: str, dir: str, id: u64) -> Said needs { std.sys.Fs, std.sys.Clock } fails { Fault } {
+    let until = std.perf.now_ns() + START
+    let met = false
+    loop {
+        let alive = is_held("$dir/host")
+        met = met || alive
+        // Read after the host was looked for, so that an answer it left behind is not missed.
+        if last_said(dir) is .Some(said) && said.id == id {
+            let gone = std.perf.now_ns() + START
+            while !said.open && is_held("$dir/host") && std.perf.now_ns() < gone { std.sys.Clock.sleep(std.time.nanos(LOOK)) }
+            return said
+        }
+        if !alive && (met || std.perf.now_ns() >= until) {
+            fail Fault { msg: "the session on $path stopped unexpectedly; what it recorded is still there" }
+        }
+        std.sys.Clock.sleep(std.time.nanos(LOOK / 2))
+    }
+}

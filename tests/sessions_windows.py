@@ -173,6 +173,26 @@ def test_without_a_terminal():
     assert "90" in output("alone.cast")
 
 
+def test_live():
+    def live(*argv):
+        done = subprocess.run([REELTERM, "live", "live.cast", *argv, "--json"], stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", timeout=60)
+        return done.returncode, json.loads(done.stdout)
+    code, told = live("size 70x12", "run 'six times seven is ' + 6 * 7", "until is 42")
+    assert code == 0 and told["open"], told
+    code, told = live("type 'and ' + (6 +", "patience 1", "until never")
+    assert code == 1 and "'and '" in told["error"], told
+    gone = subprocess.Popen([REELTERM, "live", "live.cast", "patience 60", "until never"], stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    time.sleep(1)
+    gone.kill()
+    gone.wait()
+    code, told = live("run  1)", "until and 7")
+    assert code == 0 and "and 7" in told["screen"]["lines"], told
+    code, told = live("run exit 3")
+    assert (code, told["open"], told["status"]) == (0, False, 3) and not os.path.exists("live.cast.live"), told
+    assert "and 7" in output("live.cast")
+    assert live("--force")[1]["open"] and not live("--end")[1]["open"]
+
+
 tests = [value for name, value in list(globals().items()) if name.startswith("test_")]
 for test in tests:
     if len(sys.argv) > 2 and sys.argv[2] not in test.__name__:

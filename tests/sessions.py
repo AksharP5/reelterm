@@ -293,6 +293,45 @@ while True:
     assert code == 1 and "line 7" in told["error"] and "> mail" in told["error"], told
 
 
+def test_live():
+    """One session over many calls, by a caller that decides what to do from what it sees."""
+    def live(*lines):
+        code, told = alone("live", "live.cast", *lines)
+        assert code == 0, told
+        return told
+    told = live("size 60x8", f"shell {sys.executable} menu.py")
+    assert told["open"] and told["screen"]["lines"][:4] == ["  web", "> cron", "  api", "  mail"], told
+    assert os.stat("live.cast.live").st_mode & 0o777 == 0o700
+    assert live("key j")["screen"]["lines"][2] == "> api"
+    code, told = alone("live", "live.cast", "patience 0.5", "until never")
+    assert code == 1 and "> api" in told["error"]
+    code, told = alone("live", "live.cast", "size 90x26")
+    assert code == 1 and "already open" in told["error"]
+    # A caller that gave up does not keep the next one waiting.
+    gone = subprocess.Popen([REELTERM, "live", "live.cast", "patience 60", "until never"], stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    time.sleep(0.5)
+    code, told = alone("live", "live.cast")
+    assert code == 1 and "still working" in told["error"]
+    gone.kill()
+    gone.wait()
+    start = time.time()
+    assert live("key j")["screen"]["lines"][3] == "> mail" and time.time() - start < 5
+    told = live("mark leaving", "key q")
+    assert (told["open"], told["status"]) == (False, 0) and not os.path.exists("live.cast.live")
+    assert "> mail" in alone("screen", "live.cast", "--at", "leaving")[1]["lines"]
+    code, told = alone("live", "live.cast", "key j")
+    assert code == 1 and "--force" in told["error"]
+
+
+def test_live_secrets_and_ending():
+    code, told = alone("live", "--force", "live.cast", "run echo token=ghp_$(printf a%.0s $(seq 36))")
+    assert code == 0 and "ghp_aa" not in str(told) and told["screen"]["secrets_hidden"] > 0, told
+    code, told = alone("live", "live.cast", "--end")
+    assert (code, told["open"], told["status"]) == (0, False, None) and not os.path.exists("live.cast.live")
+    code, told = alone("live", "other.cast", "shell no-such-program")
+    assert code == 1 and "no-such-program" in told["error"] and not os.path.exists("other.cast.live")
+
+
 tests = [value for name, value in list(globals().items()) if name.startswith("test_")]
 for test in tests:
     test()

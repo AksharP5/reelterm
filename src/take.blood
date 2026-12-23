@@ -15,7 +15,7 @@
 ///     pace 1.4            type this much faster from here on
 namespace reelterm
 
-priv enum Step {
+pub enum Step {
     Type(str)
     Press { bytes: str, times: u64 }
     /// Presses a key until the pattern is on screen, which it may be before the first press.
@@ -27,14 +27,16 @@ priv enum Step {
     Pace(f64)
 }
 
-priv struct Order { number: u64, step: Step }
+pub struct Order { number: u64, step: Step }
 
 pub struct Take {
     pub cols: u64 = 90
     pub rows: u64 = 26
     priv shell: Vec<str> = take_shell()
     priv env: Vec<(str, str)> = []
-    priv steps: Vec<Order> = []
+    pub steps: Vec<Order> = []
+    /// Whether a line changes what the session starts with.
+    pub opens: bool = false
 }
 
 /// How long `until` waits unless the take says.
@@ -84,15 +86,18 @@ priv fn Take.read_line(mut t: Take, number: u64, line: str) fails { Fault } {
             let .Some((cols, rows)) = parse_grid(rest) else { fail needs_arg(number, word, "COLSxROWS") }
             t.cols = cols
             t.rows = rows
+            t.opens = true
         }
         "shell" => {
             if rest.is_empty() { fail needs_arg(number, word, "a program") }
             t.shell = [w.clone() for w in rest.split(" ") if !w.is_empty()]
+            t.opens = true
         }
         "env" => {
             let at = rest.find("=") ?? fail needs_arg(number, word, "NAME=value")
             let name = rest[..at].clone()
             t.env.push((name, rest[at + 1..].clone()))
+            t.opens = true
         }
         "type" => t.steps.push(Order { number, step: .Type(rest.clone()) })
         "run" => {
@@ -144,8 +149,16 @@ pub fn Take.parse(text: str) -> Take fails { Fault } {
     t
 }
 
-/// Everything a take has going on while it runs.
-pub struct Rehearsal { pub term: vt.Terminal, pub capture: Capture, priv answers: Vec<vt.Event>, priv chunk: std.bytes.Bytes, pub ended: bool }
+/// A program in a terminal that only we can see.
+pub struct Rehearsal {
+    pub term: vt.Terminal
+    pub capture: Capture
+    priv answers: Vec<vt.Event>
+    priv chunk: std.bytes.Bytes
+    pub ended: bool
+    /// Listening stops early once this file exists.
+    pub until_file: str = ""
+}
 
 pub fn grid_size(cols: u64, rows: u64) -> pty.WinSize {
     let px = window_pixels(cols, rows, CELL)
@@ -158,19 +171,30 @@ pub fn Rehearsal.new(cols: u64, rows: u64, title: str) -> Rehearsal {
     Rehearsal { term: move term, capture: Capture.new(cols, rows, title, .None), answers: [], chunk: std.bytes.Bytes.with_capacity(65_536), ended: false }
 }
 
+/// How often to look for the file that ends the listening.
+priv const LOOK: u64 = 20 * MILLI
+
+pub fn Rehearsal.interrupted(s: Rehearsal) -> bool needs { std.sys.Fs } {
+    !s.until_file.is_empty() && (std.sys.Fs.exists(s.until_file) ?? false)
+}
+
 /// Listens to the program for up to `span`, or until `done`, answering what it asks the terminal.
 pub fn Rehearsal.listen(mut s: Rehearsal, mut child: pty.Pty, span: u64, done: (vt.Terminal) -> bool)
     needs { SharedMemory, pty.PtySys, std.os.Libc, std.sys.Fs } fails { std.sys.IoError } {
     let until = std.perf.now_ns() + span
-    while !s.ended && !done(s.term) {
+    while !s.ended && !done(s.term) && !s.interrupted() {
         let now = std.perf.now_ns()
         if now >= until { break }
         s.chunk.clear()
-        let n = try { child.read_within(mut s.chunk, std.time.nanos(until - now))? } catch {
-            std.sys.IoError { kind: .TimedOut, .. } => break
+        let span = if s.until_file.is_empty() { until - now } else { std.num.min(until - now, LOOK) }
+        let n = try { child.read_within(mut s.chunk, std.time.nanos(span))? } catch {
+            std.sys.IoError { kind: .TimedOut, .. } => continue
             e => fail e
         }
-        if n == 0 { s.ended = true }
+        if n == 0 {
+            s.ended = true
+            return s.capture.finish()
+        }
         s.capture.output(s.chunk)
         s.term.feed(s.chunk)
         s.term.drain_events(mut s.answers)
@@ -217,8 +241,21 @@ priv fn keystroke(mut seed: u64, c: u8, pace: f64) -> u64 {
     (ms * 1.0e6 / pace).to_u64()
 }
 
-/// Performs `t` and records it to `path`.
-pub fn Take.perform(t: Take, path: str, title: str)
+/// A session being performed: the program, and the recording of it.
+pub struct Session {
+    priv child: pty.Pty
+    priv file: std.os.Fd
+    priv path: str
+    pub live: Rehearsal
+    priv seed: u64
+    priv pace: f64
+    priv patience: u64
+    /// The rows there were when the last key was pressed.
+    priv known: Set<vt.RowKey>
+}
+
+/// Starts the program of `t`, and waits for it to put something on screen.
+pub fn Session.open(t: Take, path: str, title: str) -> Session
     needs { SharedMemory, pty.PtySys, std.os.Libc, std.sys.Fs, std.sys.Env } fails { Fault } {
     let env: Vec<(str, str)> = [("TERM", "xterm-256color"), ("COLORTERM", "truecolor"), ("PS1", "$ "), (NESTED_VAR, "1")]
     for name in take_inherits() {
@@ -229,77 +266,107 @@ pub fn Take.perform(t: Take, path: str, title: str)
         let options = pty.SpawnOptions.new(grid_size(t.cols, t.rows))
         options.env = .Clear(move env)
         let child = pty.Pty.spawn(t.shell[0], t.shell.view_of()[1..], options)?
-        defer { let _ = child.kill_and_close() }
+        errdefer { let _ = child.kill_and_close() }
         let file = create_recording(path)?
-        defer { let _ = try std.sys.Fs.close(move file) }
-        let s = Rehearsal.new(t.cols, t.rows, title)
-        // Let the prompt appear before anyone types.
-        s.listen(mut child, 5 * SECOND) { term => !(term.row_text(0).is_empty()) }?
-        s.listen(mut child, 600 * MILLI) { _ => false }?
-        let seed: u64 = 20
-        let pace = 1.0
-        let patience = PATIENCE
-        let known: Set<vt.RowKey> = Set.new()
-        for line in t.steps {
-            if s.ended {
-                s.capture.flush(file)?
-                fail Fault { msg: "line ${line.number}: the program had already exited. The screen:\n${last_screen(load(path)?)?}" }
+        errdefer { let _ = try std.sys.Fs.close(move file) }
+        let live = Rehearsal.new(t.cols, t.rows, title)
+        live.listen(mut child, 5 * SECOND) { term => !term.format_plain(0).trim().is_empty() }?
+        live.listen(mut child, 600 * MILLI) { _ => false }?
+        live.capture.flush(file)?
+        Session { child, file, path: path.clone(), live, seed: 20, pace: 1.0, patience: PATIENCE, known: Set.new() }
+    } catch { e => fail Fault { msg: "cannot start ${t.shell[0]}: $e" } }
+}
+
+/// Why line `number` could not be done, with the screen as it is.
+priv fn Session.stuck(mut w: Session, number: u64, why: str) -> Fault needs { std.sys.Fs } {
+    let screen = try {
+        w.live.capture.flush(w.file)?
+        last_screen(load(w.path)?)?
+    } catch { _ => "" }
+    Fault { msg: "line $number: $why. The screen:\n$screen" }
+}
+
+pub fn Session.step(mut w: Session, line: Order) needs { SharedMemory, pty.PtySys, std.os.Libc, std.sys.Fs } fails { Fault } {
+    if w.live.ended { fail w.stuck(line.number, "the program had already exited") }
+    try {
+        match line.step {
+            .Type(text) => {
+                for c in text.chars() {
+                    let letter = std.text.from_scalar(c)
+                    w.child.write_all(letter)?
+                    w.live.listen(mut w.child, keystroke(mut w.seed, letter.byte(0), w.pace)) { _ => false }?
+                }
             }
-            match line.step {
-                .Type(text) => {
-                    for c in text.chars() {
-                        let letter = std.text.from_scalar(c)
-                        child.write_all(letter)?
-                        s.listen(mut child, keystroke(mut seed, letter.byte(0), pace)) { _ => false }?
-                    }
+            .Press { bytes, times } => {
+                w.known = Set.new()
+                for row in 0..w.live.term.rows() { w.known.insert(w.live.term.row_key(row)) }
+                for _ in 0..times {
+                    w.live.press(mut w.child, bytes, if times > 1 { 130 * MILLI } else { 30 * MILLI })?
                 }
-                .Press { bytes, times } => {
-                    known = Set.new()
-                    for row in 0..t.rows { known.insert(s.term.row_key(row)) }
-                    for _ in 0..times {
-                        s.press(mut child, bytes, if times > 1 { 130 * MILLI } else { 30 * MILLI })?
-                    }
-                }
-                .Seek { key, bytes, pattern, text } => {
-                    let until = std.perf.now_ns() + patience
-                    let pressed: u64 = 0
-                    while !s.ended && !s.shows(pattern) {
-                        // At the end of a list, one more press changes nothing.
-                        let before = s.term.format_vt(0)
-                        s.press(mut child, bytes, 130 * MILLI)?
-                        pressed += 1
-                        s.listen(mut child, SECOND) { term => term.format_vt(0) != before }?
-                        s.settle(mut child, 40 * MILLI, SECOND)?
-                        let moved = s.term.format_vt(0) != before
-                        if (moved || pressed < 3) && std.perf.now_ns() < until { continue }
-                        if s.shows(pattern) { break }
-                        s.capture.flush(file)?
-                        fail Fault { msg: "line ${line.number}: '$text' did not appear after pressing $key $pressed times. The screen:\n${last_screen(load(path)?)?}" }
-                    }
-                }
-                .Wait(span) => s.listen(mut child, span) { _ => false }?
-                .Until { pattern, text } => {
-                    let found = false
-                    s.listen(mut child, patience) { term =>
-                        each_line(term, known) { l => if pattern.captures(l.text).is_some() { found = true } }
-                        found
-                    }?
-                    if !found {
-                        s.capture.flush(file)?
-                        let why = if s.ended { "before the program exited" } else { "in ${patience / SECOND} seconds" }
-                        fail Fault { msg: "line ${line.number}: '$text' did not appear $why. The screen:\n${last_screen(load(path)?)?}" }
-                    }
-                }
-                .Mark(label) => s.capture.mark(label)
-                .Pace(p) => pace = p
-                .Patience(span) => patience = span
             }
-            s.capture.flush(file)?
+            .Seek { key, bytes, pattern, text } => {
+                let until = std.perf.now_ns() + w.patience
+                let pressed: u64 = 0
+                while !w.live.ended && !w.live.interrupted() && !w.live.shows(pattern) {
+                    // At the end of a list, one more press changes nothing.
+                    let before = w.live.term.format_vt(0)
+                    w.live.press(mut w.child, bytes, 130 * MILLI)?
+                    pressed += 1
+                    w.live.listen(mut w.child, SECOND) { term => term.format_vt(0) != before }?
+                    w.live.settle(mut w.child, 40 * MILLI, SECOND)?
+                    let moved = w.live.term.format_vt(0) != before
+                    if (moved || pressed < 3) && std.perf.now_ns() < until { continue }
+                    if w.live.shows(pattern) { break }
+                    fail w.stuck(line.number, "'$text' did not appear after pressing $key $pressed times")
+                }
+            }
+            .Wait(span) => w.live.listen(mut w.child, span) { _ => false }?
+            .Until { pattern, text } => {
+                let found = false
+                let known = std.mem.replace(mut w.known, Set.new())
+                w.live.listen(mut w.child, w.patience) { term =>
+                    each_line(term, known) { l => if pattern.captures(l.text).is_some() { found = true } }
+                    found
+                }?
+                w.known = move known
+                if !found && !w.live.interrupted() {
+                    fail w.stuck(line.number, "'$text' did not appear ${if w.live.ended { "before the program exited" } else { "in ${w.patience / SECOND} seconds" }}")
+                }
+            }
+            .Mark(label) => w.live.capture.mark(label)
+            .Pace(p) => w.pace = p
+            .Patience(span) => w.patience = span
         }
-        s.capture.finish()
-        s.capture.flush(file)?
+        w.live.capture.flush(w.file)?
     } catch {
         Fault { msg } => fail Fault { msg }
-        e => fail Fault { msg: "the take failed: $e" }
+        e => fail Fault { msg: "the session failed: $e" }
     }
+}
+
+/// Lets the screen come to rest, for `most` at the longest.
+pub fn Session.rest(mut w: Session, quiet: u64, most: u64) needs { SharedMemory, pty.PtySys, std.os.Libc, std.sys.Fs } fails { std.sys.IoError } {
+    w.live.settle(mut w.child, quiet, most)?
+    w.live.capture.flush(w.file)?
+}
+
+/// Performs `t` and records it to `path`.
+pub fn Take.perform(t: Take, path: str, title: str)
+    needs { SharedMemory, pty.PtySys, std.os.Libc, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { Fault } {
+    let session = Session.open(t, path, title)?
+    errdefer { let _ = session.close() }
+    for line in t.steps { session.step(line)? }
+    let _ = session.close()
+}
+
+/// Ends the recording, and with it the program if it is still running. Answers how a program that
+/// had finished by itself did.
+pub fn Session.close(move w: Session) -> Option<pty.ExitStatus> needs { pty.PtySys, std.os.Libc, std.sys.Fs, std.sys.Clock } {
+    let Session { child, file, live, .. } = move w
+    if !live.ended { live.capture.finish() }
+    let _ = try live.capture.flush(file)
+    let _ = try std.sys.Fs.close(move file)
+    if live.ended { return .Some(see_out(move child)) }
+    let _ = child.kill_and_close()
+    .None
 }
