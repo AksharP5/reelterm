@@ -3,7 +3,7 @@
 /// one namespace; `main` only parses arguments and wires the host.
 Package {
     name: "reelterm"
-    version: "0.2.0"
+    version: "0.2.1"
     toolchain: "0.0.19"
     src: "src"
     entry: "reelterm.main"

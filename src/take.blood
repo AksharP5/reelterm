@@ -258,6 +258,8 @@ pub struct Session {
 pub fn Session.open(t: Take, path: str, title: str) -> Session
     needs { SharedMemory, pty.PtySys, std.os.Libc, std.sys.Fs, std.sys.Env } fails { Fault } {
     let env: Vec<(str, str)> = [("TERM", "xterm-256color"), ("COLORTERM", "truecolor"), ("PS1", "$ "), (NESTED_VAR, "1")]
+    // Otherwise bash on a Mac starts every take with advice to use zsh.
+    env.push(("BASH_SILENCE_DEPRECATION_WARNING", "1"))
     for name in take_inherits() {
         if std.sys.Env.var(name) is .Some(value) { env.push((name.clone(), value)) }
     }

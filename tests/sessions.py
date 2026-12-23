@@ -344,6 +344,7 @@ def test_live():
 def test_live_secrets_and_ending():
     code, told = alone("live", "--force", "live.cast", "run echo token=ghp_$(printf a%.0s $(seq 36))")
     assert code == 0 and "ghp_aa" not in str(told) and told["screen"]["secrets_hidden"] > 0, told
+    assert told["screen"]["lines"][0].startswith("$ echo token"), told
     code, told = alone("live", "live.cast", "--end")
     assert (code, told["open"], told["status"]) == (0, False, None) and not os.path.exists("live.cast.live")
     code, told = alone("live", "other.cast", "shell no-such-program")
