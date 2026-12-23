@@ -152,6 +152,7 @@ Recordings are [asciicast](https://docs.asciinema.org/manual/asciicast/v2/) file
 
 - Emoji come from a color font on your system: Segoe UI Emoji on Windows, Apple Color Emoji on macOS, and usually Noto Color Emoji on Linux.
 - Windows removes images from a program's output before Reelterm can record them. Recordings with images made on Linux or macOS film normally there.
+- Tibetan needs a font such as Noto Serif Tibetan on a Mac. Those that macOS comes with stack letters by rules Reelterm doesn't read.
 - Redaction is pattern matching. It misses secrets that look like ordinary words. [Watch the film before you share it.](docs/privacy.md)
 - FFmpeg writes the compressed formats. Without it you get PNG and Y4M. If yours has no H.264 encoder, as on Fedora, an `.mp4` holds AV1.
 - Building from source on Debian 13 fails, because of [a Blood bug](https://github.com/anomalyco/blood/issues/391). The installed binary works there.
