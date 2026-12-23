@@ -1,0 +1,12 @@
+name: Install Blood
+description: The version package.blood pins, and the packages it needs
+runs:
+  using: composite
+  steps:
+    - shell: sh
+      run: |
+        version=$(sed -n 's/.*toolchain: "\(.*\)".*/\1/p' package.blood)
+        curl -fsSL -o "$RUNNER_TEMP/install-blood.sh" "https://raw.githubusercontent.com/anomalyco/blood/v$version/tools/install/install.sh"
+        sh "$RUNNER_TEMP/install-blood.sh" --version "$version"
+        echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+        PATH="$HOME/.blood/bin:$PATH" blood pkg fetch

@@ -1,0 +1,114 @@
+name: release
+
+# Pushing a version tag builds the archives, tries them on several systems and publishes a release.
+# A pull request that touches the packaging does everything but publish.
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths: [.github/workflows/release.yml, install.sh, tools/package, package.blood]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    # An old glibc to link against, so that the build runs on newer ones.
+    container: debian:12
+    timeout-minutes: 20
+    steps:
+      - name: Install tools
+        run: |
+          apt-get update
+          apt-get install --yes --no-install-recommends ca-certificates clang-19 curl git lld-19 python3
+          echo /usr/lib/llvm-19/bin >> "$GITHUB_PATH"
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/blood
+      - run: tools/package
+      - run: python3 -B tests/sessions.py dist/reelterm-linux-${{ matrix.arch }}/reelterm
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux-${{ matrix.arch }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/blood
+      - run: blood test
+      - run: tools/package
+      - run: python3 -B tests/sessions.py dist/reelterm-macos-arm64/reelterm
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos-arm64
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  try:
+    needs: linux
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { image: "ubuntu:22.04", get: "apt-get update && apt-get install --yes --no-install-recommends ca-certificates curl ffmpeg" }
+          - { image: "debian:13", get: "apt-get update && apt-get install --yes --no-install-recommends ca-certificates curl ffmpeg" }
+          - { image: "fedora:latest", get: "dnf install --assumeyes --setopt=install_weak_deps=False ffmpeg-free gawk tar gzip" }
+          - { image: "archlinux:latest", get: "pacman -Syu --noconfirm --needed ffmpeg" }
+    runs-on: ubuntu-24.04
+    container: ${{ matrix.image }}
+    timeout-minutes: 10
+    steps:
+      - run: ${{ matrix.get }}
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: linux-x64
+          path: dist
+      - name: Install as a user would, and film the demo
+        run: |
+          (cd dist && sha256sum *.tar.gz > SHA256SUMS)
+          REELTERM_FROM="file://$PWD/dist" sh install.sh
+          PATH="$HOME/.local/bin:$PATH"
+          reelterm render demo/demo.cast --cut demo/demo.cut.toml -o demo.mp4
+          ffprobe -loglevel error -show_entries stream=width,height,codec_name -of csv=p=0 demo.mp4
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux, macos, try]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist
+          sha256sum *.tar.gz > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --generate-notes *.tar.gz SHA256SUMS
