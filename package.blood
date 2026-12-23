@@ -23,7 +23,7 @@ Package {
             "CreateFileA", "CloseHandle", "GetConsoleMode", "SetConsoleMode", "GetConsoleOutputCP", "SetConsoleOutputCP",
             "GetConsoleScreenBufferInfo", "GetNumberOfConsoleInputEvents", "ReadConsoleInputW", "FlushConsoleInputBuffer",
             "WriteFile", "PeekNamedPipe", "CreateWaitableTimerExW", "SetWaitableTimer", "WaitForMultipleObjects",
-            "shm_open",
+            "shm_open", "mmap", "munmap", "memcpy",
         ]
     }
 }
