@@ -156,6 +156,9 @@ def test_pixel_size():
 def test_command_status():
     t = Terminal(REELTERM, "record", "status.cast", "-c", "echo hi; exit 7")
     assert t.finish() == 7
+    # One that lets go of the terminal before it is done.
+    t = Terminal(REELTERM, "record", "--force", "status.cast", "-c", "echo hi; exec </dev/null >/dev/null 2>&1; sleep 0.2; exit 7")
+    assert t.finish() == 7
 
 
 def test_recorded_and_filmed():
