@@ -31,6 +31,7 @@ pub struct Reel {
 
 pub const SECOND: u64 = 1_000_000_000
 pub const MILLI: u64 = 1_000_000
+priv const LONGEST: u64 = 10_000_000
 /// Larger grids than this are a corrupt header, not a terminal.
 priv const MAX_CELLS_PER_SIDE: u64 = 1000
 
@@ -151,8 +152,10 @@ pub fn parse_grid(text: str) -> Option<(u64, u64)> {
     .Some((cols, rows))
 }
 
-priv fn seconds_to_ns(s: f64) -> u64 {
-    (std.f64.max(s, 0.0) * 1.0e9 + 0.5).to_u64()
+/// Seconds as a person or a file wrote them. Four months is longer than any session, and short enough to
+/// count in nanoseconds.
+pub fn seconds_to_ns(s: f64) -> u64 {
+    (std.f64.clamp(s, 0.0, LONGEST.to_f64()) * 1.0e9 + 0.5).to_u64()
 }
 
 priv fn read_header(line: str) -> (u64, Reel) fails { std.json.Bad, Fault } {
@@ -221,7 +224,7 @@ pub fn Reel.parse(text: str) -> Reel fails { Fault } {
             }
         }
         let t = seconds_to_ns(time)
-        clock = if version == 3 { clock + t } else { std.num.max(clock, t) }
+        clock = if version == 3 { std.num.min(clock + t, LONGEST * SECOND) } else { std.num.max(clock, t) }
         if move what is .Some(w) { reel.events.push(Event { at: clock, what: move w }) }
     }
     reel

@@ -35,6 +35,8 @@ pub struct Stage {
     pub height: u64
     /// How many stage pixels one film pixel covers in the widest shot.
     pub zoom: f32
+    /// The closest the camera goes, which is as far as `zoom` unless the text is tiny.
+    pub closest: f32
     /// Three planes of `width * height`, one after another.
     pub planes: Vec<u8>
     pub atlas: Atlas
@@ -60,6 +62,8 @@ pub struct Stage {
 /// The window fills at most this share of the frame.
 priv const FILL_W: f32 = 0.9
 priv const FILL_H: f32 = 0.86
+/// The narrowest cell that can be painted. Terminals too large for it get a larger stage.
+priv const NARROWEST: f32 = 2.0
 /// Window padding and corner radius, in font sizes.
 priv const PAD: f32 = 1.15
 priv const RADIUS: f32 = 0.72
@@ -72,12 +76,14 @@ priv fn fit_cell(face: Face, frame_w: f32, frame_h: f32, cols: u64, rows: u64) -
     std.f32.min(by_w, by_h) * aw
 }
 
-/// A stage for a `frame_w` by `frame_h` film whose camera goes no closer than `zoom`, sized so
+/// A stage for a `frame_w` by `frame_h` film whose camera goes no closer than `closest`, sized so
 /// the largest grid the recording uses still fits.
-pub fn Stage.new(move look: Look, space: Space, frame_w: u64, frame_h: u64, zoom: f32, cols: u64, rows: u64) -> Stage needs { std.tasks.Tasks } {
+pub fn Stage.new(move look: Look, space: Space, frame_w: u64, frame_h: u64, closest: f32, cols: u64, rows: u64) -> Stage needs { std.tasks.Tasks } {
+    let lines = if look.title.is_empty() { rows } else { rows + 1 }
+    let zoom = std.f32.max(closest, NARROWEST / fit_cell(look.face, frame_w.to_f32(), frame_h.to_f32(), cols, lines))
     let width = (frame_w.to_f32() * zoom + 0.5).to_u64()
     let height = (frame_h.to_f32() * zoom + 0.5).to_u64()
-    let cell = std.num.max((fit_cell(look.face, width.to_f32(), height.to_f32(), cols, rows)).to_u64(), 2)
+    let cell = std.num.max((fit_cell(look.face, width.to_f32(), height.to_f32(), cols, lines)).to_u64(), NARROWEST.to_u64())
     let theme = look.theme
     let palette = vt.Palette.default_dark()
     for i in 0..16u64 {
@@ -91,6 +97,7 @@ pub fn Stage.new(move look: Look, space: Space, frame_w: u64, frame_h: u64, zoom
         width
         height
         zoom
+        closest
         planes: std.Vec.zeroed_u8(width * height * 3)
         atlas: Atlas.new(look.face, cell, space)
         cols: 0

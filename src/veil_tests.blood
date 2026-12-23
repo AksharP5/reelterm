@@ -67,6 +67,13 @@ test "a private key and a custom pattern are hidden" {
     assert !screen.contains("b3Bl") && !screen.contains("QyNT") && screen.contains("host ############# up")
 }
 
+test "a key whose end never shows hides itself and not the rest of the session" {
+    let text = "$ head -2 key\r\n-----BEGIN RSA PRIVATE KEY-----\r\nMIIEowIBAAKCAQEAu1SU1LfVLPHCozMxH2Mo\r\n$ ls\r\nREADME package.json\r\nnotes\r\n$ 12 tests passed\r\n        "
+    let screen = veiled(Reel { cols: 60, rows: 8, events: [Event { at: 0, what: .Output(text) }] }, [])?[0].clone()
+    assert !screen.contains("MIIE")
+    assert screen.contains("README package.json") && screen.contains("notes") && screen.contains("$ 12 tests passed")
+}
+
 test "credentials of all kinds are hidden, and what looks like them is not" {
     // In two parts, so that no scanner takes this file for a leak.
     let shown: Vec<str> = [
@@ -74,6 +81,7 @@ test "credentials of all kinds are hidden, and what looks like them is not" {
         "hf${"_AbCdEfGhIjKlMnOpQrStUv"}"
         "SG${".aBcDeFgHiJkLmNoPqRsT.uVwXyZ0123456789aBcDeF"}"
         "mysql --password hunter2-blue"
+        "password: hunter2\u{e9}"
         "\"password\": \"my dog has fleas\""
         "https://x7Kq2Lm9Pz4Rt6Vw@git.example/a"
         "https://ada:lovelace1815@git.example/a"

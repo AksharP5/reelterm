@@ -1,0 +1,12 @@
+namespace reelterm
+
+test "a terminal too large for the film's size is drawn whole" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let stage = Stage.new(Look { theme: load_theme("ember")?, face: load_face("plex")?, title: "large" }, .Rgb, 320, 180, 1.0, 200, 60)
+        let t = vt.Terminal.new(60, 200)
+        t.feed_str("\x1b[60;200Hx")
+        stage.show(t, [])
+        assert stage.grid_y + 60 * stage.atlas.cell_h <= stage.height
+        assert stage.grid_x + 200 * stage.atlas.cell_w <= stage.width
+    }
+}

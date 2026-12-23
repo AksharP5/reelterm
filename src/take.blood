@@ -97,7 +97,7 @@ priv fn Take.read_line(mut t: Take, number: u64, line: str) fails { Fault } {
         }
         "wait" => {
             let seconds = std.num.parse_f64(rest) ?? fail needs_arg(number, word, "seconds")
-            t.steps.push(Order { number, step: .Wait((std.f64.max(seconds, 0.0) * 1.0e9).to_u64()) })
+            t.steps.push(Order { number, step: .Wait(seconds_to_ns(seconds)) })
         }
         "until" => {
             let pattern = regex.Matcher.compile(rest, regex.CompileOptions { budget: .Runtime }) catch { _ => fail needs_arg(number, word, "a pattern") }
