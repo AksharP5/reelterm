@@ -1,12 +1,24 @@
 name: release
 
 # Pushing a version tag builds the archives, tries them on several systems and publishes a release.
-# A pull request that touches the packaging does everything but publish.
+# A pull request that touches the packaging, or code that differs between systems, does everything
+# but publish.
 on:
   push:
     tags: ["v*"]
   pull_request:
-    paths: [.github/workflows/release.yml, install.sh, tools/package, package.blood]
+    paths:
+      - .github/workflows/release.yml
+      - install.*
+      - package.blood
+      - tools/package
+      - tests/sessions*
+      - src/console.blood
+      - src/installed.blood
+      - src/play.blood
+      - src/record.blood
+      - src/shell.blood
+      - src/take.blood
   workflow_dispatch:
 
 permissions:
@@ -63,6 +75,77 @@ jobs:
           path: dist/*.tar.gz
           if-no-files-found: error
 
+  # Blood has no compiler for these two, so the last step of the build moves to a machine that is one.
+  ir:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/blood
+      - run: |
+          for target in windows-x64 macos-x64; do
+            BLOOD_CPU=generic blood build reelterm.main --emit ir --target $target -o $target
+            tar -czf $target.tar.gz $target
+          done
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ir
+          path: "*-x64.tar.gz"
+          if-no-files-found: error
+
+  macos-intel:
+    needs: ir
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: ir
+      - run: tar -xzf macos-x64.tar.gz && tools/package macos-x64
+      - run: python3 -B tests/sessions.py dist/reelterm-macos-x64/reelterm
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos-x64
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  windows:
+    needs: ir
+    runs-on: windows-2025
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: ir
+      - run: tar -xzf windows-x64.tar.gz && tools/package windows-x64
+      - run: choco install ffmpeg --yes --no-progress && python -m pip install pywinpty
+      - run: python -B tests/sessions_windows.py dist/reelterm-windows-x64/reelterm.exe
+      - name: Install as a user would, and film the demo
+        shell: powershell
+        run: |
+          "$((Get-FileHash dist\reelterm-windows-x64.zip).Hash.ToLower())  reelterm-windows-x64.zip" | Set-Content dist\SHA256SUMS
+          $env:REELTERM_FROM = "file:///$PWD/dist"
+          Get-Content -Raw install.ps1 | Invoke-Expression
+          reelterm render demo/demo.cast --cut demo/demo.cut.toml -o demo.mp4
+          if ($LASTEXITCODE) { exit 1 }
+          ffprobe -loglevel error -show_entries stream=width,height,codec_name -of csv=p=0 demo.mp4
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-x64
+          path: dist/*.zip
+          if-no-files-found: error
+
   try:
     needs: linux
     strategy:
@@ -95,7 +178,7 @@ jobs:
 
   publish:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [linux, macos, try]
+    needs: [linux, macos, macos-intel, windows, try]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -104,11 +187,12 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           path: dist
+          pattern: "*-*"
           merge-multiple: true
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           cd dist
-          sha256sum *.tar.gz > SHA256SUMS
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --generate-notes *.tar.gz SHA256SUMS
+          sha256sum *.tar.gz *.zip > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --generate-notes *.tar.gz *.zip SHA256SUMS

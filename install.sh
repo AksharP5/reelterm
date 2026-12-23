@@ -16,6 +16,7 @@ main() {
     'Linux x86_64') name=reelterm-linux-x64 ;;
     'Linux aarch64') name=reelterm-linux-arm64 ;;
     'Darwin arm64') name=reelterm-macos-arm64 ;;
+    'Darwin x86_64') name=reelterm-macos-x64 ;;
     *) fail "there is no build for $(uname -s) on $(uname -m)" ;;
   esac
   if [ -n "${REELTERM_VERSION:-}" ]; then from=$repo/releases/download/$REELTERM_VERSION; else from=$repo/releases/latest/download; fi

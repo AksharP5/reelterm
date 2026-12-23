@@ -21,17 +21,27 @@ Reelterm records what your terminal prints, with timing, in a small text file. T
 - **Redaction by default.** Common tokens, keys and passwords that show on screen are blocked out of the film from their first letter. Keystrokes are never recorded.
 - **Fast.** The 16-second video above renders in [3.4 seconds at 1080p60 and 10 seconds at 4K60](docs/performance.md) on 16 cloud vCPUs. Recording adds about 50 microseconds to a keystroke.
 
-Reelterm runs on Linux and macOS, and is written in [Blood](https://github.com/anomalyco/blood).
+Reelterm runs on Linux, macOS and Windows, and is written in [Blood](https://github.com/anomalyco/blood).
 
 ## Install
+
+On Linux and macOS:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/AksharP5/reelterm/main/install.sh | sh
 ```
 
-This puts one file, `reelterm`, in `~/.local/bin`. It needs glibc 2.34 or newer on Linux (Ubuntu 22.04, Debian 12, Fedora 35), or macOS 15 on Apple silicon. You'll also want [FFmpeg](https://ffmpeg.org) from your package manager, which writes the video files.
+On Windows, in PowerShell:
 
-For tab completion, add `eval "$(reelterm --completions bash)"` to your `~/.bashrc`. `zsh` and `fish` work too.
+```powershell
+irm https://raw.githubusercontent.com/AksharP5/reelterm/main/install.ps1 | iex
+```
+
+Either one installs a single file, into `~/.local/bin` or `%LOCALAPPDATA%\Programs\reelterm`. You'll also want [FFmpeg](https://ffmpeg.org), which writes the video files: `apt install ffmpeg`, `brew install ffmpeg` or `winget install ffmpeg`.
+
+It needs Windows 10 (1809) or newer, macOS 15 on Apple silicon or Intel, or Linux with glibc 2.34 or newer (Ubuntu 22.04, Debian 12, Fedora 35).
+
+For tab completion in bash, add `eval "$(reelterm --completions bash)"` to your `~/.bashrc`. `zsh` and `fish` work too.
 
 ### From source
 
@@ -42,6 +52,8 @@ git clone https://github.com/AksharP5/reelterm && cd reelterm
 blood pkg fetch
 blood build reelterm.main -o reelterm
 ```
+
+Blood itself doesn't run on Windows or Intel Macs yet. [`tools/package`](tools/package) explains how to build for them.
 
 ## Quickstart
 
@@ -92,7 +104,7 @@ All six are the same moment of the same recording. A theme is 21 colors, and [yo
 
 | Command | What it does |
 |---|---|
-| `record [FILE]` | Records your shell. With a film's name, films it too. `-c 'cargo test'` records one command and passes on its exit status. `--take FILE` performs a [script](docs/takes.md) instead of recording you. |
+| `record [FILE]` | Records your shell (PowerShell on Windows). With a film's name, films it too. `-c 'cargo test'` records one command and passes on its exit status. `--take FILE` performs a [script](docs/takes.md) instead of recording you. |
 | `render FILE` | Makes an `.mp4`, `.webm`, `.mov`, `.mkv`, `.gif` or `.y4m`. `-o -` writes raw frames to a pipe. |
 | `still FILE` | Saves one moment as a PNG. |
 | `play FILE` | Plays the recording in your terminal. Space pauses, `q` stops. |
@@ -118,7 +130,6 @@ Recordings are [asciicast](https://docs.asciinema.org/manual/asciicast/v2/) file
 
 ## Limitations
 
-- No Windows, and no Intel Macs.
 - Emoji come from a color font on your system, such as Noto Color Emoji. Where the only one is in the newer COLR format, they are drawn in one color.
 - Scripts that join or reorder letters, such as Arabic and Devanagari, are drawn letter by letter.
 - Redaction is pattern matching. It misses secrets that look like ordinary words. [Watch the film before you share it.](docs/privacy.md)

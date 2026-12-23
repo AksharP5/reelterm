@@ -6,7 +6,7 @@ The command is a thin layer over functions you can call from another Blood packa
 /// Counts the different pictures in a film.
 namespace thumb
 
-fn film(path: str) -> u64 needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { reelterm.Fault } {
+fn film(path: str) -> u64 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { reelterm.Fault } {
     let cut = reelterm.Cut.parse("theme = \"paper\"\nfont = \"plex\"\nidle = 0.5")?
     let film = reelterm.plan(path, reelterm.Settings {}, cut, 30, "720p", .Video)?
     let changed: u64 = 0

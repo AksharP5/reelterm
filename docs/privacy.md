@@ -8,7 +8,7 @@ A recording holds what the terminal **printed**, when, and its size in cells and
 
 It doesn't store your environment, username, hostname or the command line. But programs print those. Most prompts show a username and a directory, and many shells also set the window title, which never shows in a film but is in the file.
 
-A new recording is readable only by you (mode `0600`).
+A new recording is readable only by you (mode `0600`). On Windows it has the permissions of the folder it's in.
 
 ## Redaction
 
