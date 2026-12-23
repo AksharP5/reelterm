@@ -110,11 +110,30 @@ priv fn last_lines(t: vt.Terminal) -> (str, str) {
     ("", last)
 }
 
+priv fn is_empty(t: vt.Terminal) -> bool {
+    if t.kitty_placement_count() > 0 { return false }
+    for row in 0..t.rows() { if !row_bytes(t, row, []).is_empty() { return false } }
+    true
+}
+
+/// Ends the recording at `end`, on its first `keep` events. What was named after that is now there.
+priv fn Reel.keep(mut r: Reel, keep: u64, end: u64) {
+    let names: Vec<Event> = [Event { at: std.num.min(e.at, end), what: e.what.clone() } for e in r.events[keep..] if e.what is .Mark(_)]
+    while r.events.len() > keep { let _ = r.events.try_pop() }
+    for name in names { r.events.push(name.clone()) }
+    if r.duration() < end { r.events.push(Event { at: end, what: .Output("") }) }
+}
+
 /// Drops the goodbye that ends a recorded shell, so that the film closes on the last real prompt
-/// and not on someone typing `exit`.
+/// and not on someone typing `exit`. The empty screen that a full-screen program leaves goes too.
 pub fn Reel.drop_goodbye(mut r: Reel) {
     let t = r.terminal()
     for e in r.events { e.what.play(mut t) }
+    if is_empty(t) {
+        let seen = r.last_sight()
+        if seen > 0 && seen < r.events.len() { r.keep(seen, r.events[seen].at) }
+        return
+    }
     let (above, line) = last_lines(t)
     // A shell told `exit` may also print it; one sent ctrl-d only prints it.
     if line == "exit" || line == "logout" { line = above.clone() }
@@ -126,8 +145,27 @@ pub fn Reel.drop_goodbye(mut r: Reel) {
         // The cursor must still be on that prompt, not on the line that ctrl-d moved it to.
         if again.row_text(again.cursor().row).trim() == line { keep = i + 1 }
     }
-    if keep == 0 { return }
-    while r.events.len() > keep { let _ = r.events.try_pop() }
+    if keep > 0 { r.keep(keep, r.events[keep - 1].at) }
+}
+
+/// How many events there are up to the last that left something on screen.
+priv fn Reel.last_sight(r: Reel) -> u64 {
+    let t = r.terminal()
+    let seen: u64 = 0
+    let rows: Vec<vt.RowKey> = []
+    let cursor = true
+    for i in 0..r.events.len() {
+        r.events[i].what.play(mut t)
+        if is_empty(t) { continue }
+        let now = [t.row_key(row) for row in 0..t.rows()]
+        let shown = t.modes().cursor_visible
+        // A program that hid the cursor gives it back just before it leaves.
+        if shown && !cursor && now == rows { continue }
+        seen = i + 1
+        rows = move now
+        cursor = shown
+    }
+    seen
 }
 
 /// Feeds a terminal one event.

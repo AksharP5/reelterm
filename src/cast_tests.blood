@@ -60,3 +60,24 @@ test "a film ends on the last prompt, not on the shell being told to exit" {
     plain.drop_goodbye()
     assert plain.duration() == 2
 }
+
+test "a film ends on the last thing there was to see, not on the empty screen a program leaves" {
+    let quits = Reel { cols: 20, rows: 5, events: [
+        Event { at: 1, what: .Output("\x1b[?1049h\x1b[?25lfiles") }
+        Event { at: 2, what: .Output("\x1b[2;1Hcommits") }
+        Event { at: 3, what: .Output("\x1b[?25h") }
+        Event { at: 3, what: .Output("\x1b[?1049l") }
+        Event { at: 4, what: .Mark("after") }
+        Event { at: 5, what: .Output("") }
+    ] }
+    quits.drop_goodbye()
+    assert quits.duration() == 3
+    assert quits.mark("after") == .Some(3)
+    let t = quits.terminal()
+    for e in quits.events { e.what.play(mut t) }
+    assert t.row_text(1).trim() == "commits"
+    assert !t.modes().cursor_visible
+    let colored = Reel { cols: 20, rows: 5, events: [Event { at: 1, what: .Output("files") }, Event { at: 2, what: .Output("\x1b[44m\x1b[2J") }] }
+    colored.drop_goodbye()
+    assert colored.duration() == 2
+}

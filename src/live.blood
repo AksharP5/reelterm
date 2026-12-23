@@ -139,8 +139,12 @@ priv fn converse(path: str, dir: str, c: Call, take: Take) -> Said
     }
     if open && take.opens { fail Fault { msg: "$path is already open; size, shell and env only work in the first call (--force starts over)" } }
     if !open {
-        if c.end { fail Fault { msg: "no session is open on $path" } }
-        if !c.force && (std.sys.Fs.exists(path) ?? true) {
+        let recorded = std.sys.Fs.exists(path) ?? true
+        if c.end && c.lines.is_empty() {
+            if recorded { return Said { id: 0, error: .None, open: false, status: .None } }
+            fail Fault { msg: "no session is open on $path" }
+        }
+        if recorded && !c.force {
             fail Fault { msg: "$path exists and no session is open on it; pass --force to replace it" }
         }
     }
