@@ -1,6 +1,6 @@
 # Contributing
 
-You need Blood, Clang, FFmpeg and Python 3.
+You need Blood, Clang 18 or newer, FFmpeg and Python 3.
 
 ```sh
 blood pkg fetch
@@ -15,6 +15,8 @@ python3 tests/sessions.py ./reelterm
 If you change what a film looks like, run `demo/film.sh ./reelterm` and look at the result at full speed. It renders everything the README shows from `demo/demo.cast`. Say in the pull request what changed, with a before and after still.
 
 If you change recording or rendering speed, include `python3 tests/bench.py ./reelterm` from before and after.
+
+Pushing a `v` tag builds the release archives, tries them on several systems and publishes them. `tools/package` builds the one for your machine.
 
 `src/bundled.blood` is generated from `fonts/` by `tools/embed-fonts`.
 

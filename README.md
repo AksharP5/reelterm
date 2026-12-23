@@ -21,11 +21,21 @@ Reelterm records what your terminal prints, with timing, in a small text file. T
 - **Redaction by default.** Common tokens, keys and passwords that show on screen are blocked out of the film from their first letter. Keystrokes are never recorded.
 - **Fast.** The 16-second video above renders in [2.8 seconds at 1080p60 and 9 seconds at 4K60](docs/performance.md) on 16 cloud vCPUs. Recording adds about 40 microseconds to a keystroke.
 
-Reelterm is written in [Blood](https://github.com/anomalyco/blood) and runs on Linux.
+Reelterm runs on Linux and macOS, and is written in [Blood](https://github.com/anomalyco/blood).
 
-## Quickstart
+## Install
 
-You need Linux, [Blood](https://github.com/anomalyco/blood#get-started), Clang and [FFmpeg](https://ffmpeg.org).
+```sh
+curl -fsSL https://raw.githubusercontent.com/AksharP5/reelterm/main/install.sh | sh
+```
+
+This puts one file, `reelterm`, in `~/.local/bin`. It needs glibc 2.34 or newer on Linux (Ubuntu 22.04, Debian 12, Fedora 35), or macOS 15 on Apple silicon. You'll also want [FFmpeg](https://ffmpeg.org) from your package manager, which writes the video files.
+
+For tab completion, add `eval "$(reelterm --completions bash)"` to your `~/.bashrc`. `zsh` and `fish` work too.
+
+### From source
+
+You need [Blood](https://github.com/anomalyco/blood#get-started) and Clang 18 or newer.
 
 ```sh
 git clone https://github.com/AksharP5/reelterm && cd reelterm
@@ -33,10 +43,12 @@ blood pkg fetch
 blood build reelterm.main -o reelterm
 ```
 
+## Quickstart
+
 Record something, then type `exit`:
 
 ```sh
-./reelterm record
+reelterm record
 ```
 
 ```
@@ -46,7 +58,7 @@ recording to reel.cast; type exit to finish
 Film it:
 
 ```sh
-./reelterm render reel.cast
+reelterm render reel.cast
 ```
 
 ```
@@ -56,9 +68,9 @@ reel.mp4: 15.9 s at 1920x1080, made in 2.7 s
 Don't like it? The session is safe in `reel.cast`, so change your mind:
 
 ```sh
-./reelterm render reel.cast --theme paper --font plex --size 4k --sound
-./reelterm render reel.cast -o reel.gif
-./reelterm still reel.cast --at 6 -o hero.png
+reelterm render reel.cast --theme paper --font plex --size 4k --sound
+reelterm render reel.cast -o reel.gif
+reelterm still reel.cast --at 6 -o hero.png
 ```
 
 ## Themes
@@ -108,13 +120,13 @@ Recordings are [asciicast](https://docs.asciinema.org/manual/asciicast/v2/) file
 
 ## Limitations
 
-- Only tested on Linux x86-64. macOS may work, because Blood and its PTY library support it. Windows won't.
+- No Windows, and no Intel Macs.
 - Emoji come from a color font on your system, such as Noto Color Emoji. Where the only one is in the newer COLR format, they are drawn in one color.
 - Scripts that join or reorder letters, such as Arabic and Devanagari, are drawn letter by letter.
 - Redaction is pattern matching. It misses secrets that look like ordinary words. [Watch the film before you share it.](docs/privacy.md)
-- FFmpeg writes the compressed formats. Without it you get PNG and Y4M.
+- FFmpeg writes the compressed formats. Without it you get PNG and Y4M. If yours has no H.264 encoder, as on Fedora, an `.mp4` holds AV1.
 - Images in the terminal (Sixel, Kitty graphics) are not drawn.
-- It doesn't build on Debian 13 yet, because of [a Blood bug](https://github.com/anomalyco/blood/issues/391). Ubuntu 24.04 and Arch Linux work.
+- Building from source on Debian 13 fails, because of [a Blood bug](https://github.com/anomalyco/blood/issues/391). The installed binary works there.
 - Blood is pre-alpha, so the build is pinned to 0.0.19. A newer `blood` downloads that version by itself.
 
 ## How it works
