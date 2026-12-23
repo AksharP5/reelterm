@@ -17,6 +17,11 @@ priv struct Paint {
     line: Ink
 }
 
+/// A character's style, in the bits above the character itself.
+priv const CHARACTER: u32 = 0x1fffff
+priv const BOLD: u32 = 1u32 << 30
+priv const ITALIC: u32 = 1u32 << 31
+
 /// How a recording is dressed: what the audience sees that the recording does not decide.
 pub struct Look {
     pub theme: Theme
@@ -41,6 +46,9 @@ pub struct Stage {
     priv look: Look
     priv palette: vt.Palette
     priv cells: Vec<Paint>
+    /// The row being looked at: its cells, and the single characters in them with their style.
+    priv fresh: Vec<Paint>
+    priv line: Vec<u32>
     priv keys: Vec<vt.RowKey>
     priv stale: Vec<bool>
     priv cursor: vt.Cursor
@@ -83,7 +91,7 @@ pub fn Stage.new(move look: Look, space: Space, frame_w: u64, frame_h: u64, zoom
         height
         zoom
         planes: std.Vec.zeroed_u8(width * height * 3)
-        atlas: Atlas.new(look.face, cell)
+        atlas: Atlas.new(look.face, cell, space)
         cols: 0
         rows: 0
         grid_x: 0
@@ -91,6 +99,8 @@ pub fn Stage.new(move look: Look, space: Space, frame_w: u64, frame_h: u64, zoom
         palette
         look: move look
         cells: []
+        fresh: []
+        line: []
         keys: []
         stale: []
         cursor: vt.Cursor.default()
@@ -123,6 +133,7 @@ priv fn Stage.dress(mut s: Stage, cols: u64, rows: u64) needs { std.tasks.Tasks 
     s.cells = Vec.filled(cols * rows, s.blank())
     s.keys = Vec.filled(rows, vt.RowKey.new(vt.RowId.new(0), vt.RowGen.new(0)))
     s.stale = Vec.filled(rows, true)
+    s.line = Vec.filled(cols, 0)
     s.changed = (0, s.height)
 
     let theme = s.look.theme
@@ -229,7 +240,7 @@ priv fn Stage.paint_title(mut s: Stage, top: u64) {
     for p in 0..3u64 {
         let at = (p * s.height + top) * s.width
         for i in 0..slots.len() {
-            s.atlas.blend(slots[i], mut s.planes.items.slice_mut(at, at + s.atlas.cell_h * s.width), s.width, x + i * s.atlas.cell_w, tone.planes[p])
+            s.atlas.blend(slots[i], mut s.planes.items.slice_mut(at, at + s.atlas.cell_h * s.width), s.width, x + i * s.atlas.cell_w, p, tone)
         }
     }
 }
@@ -271,18 +282,34 @@ priv fn Stage.dress_cell(mut s: Stage, t: vt.Terminal, row: u64, col: u64, maske
     p.wide = cell.width() is .Wide
     p.masked = masked
     if masked || style.has_attr(ui.tokens.ATTR_HIDDEN) || cell.width() is .WideTail { return p }
-    let cp: u32 = match cell.content() {
-        .Scalar(c) => c
-        .Grapheme(_) => first_char(t.grapheme_at(row, col))
-        _ => 0
+    let bold = style.has_attr(ui.tokens.ATTR_BOLD)
+    let italic = style.has_attr(ui.tokens.ATTR_ITALIC)
+    let cells: u64 = if p.wide { 2 } else { 1 }
+    match cell.content() {
+        .Scalar(c) => {
+            p.glyph = s.atlas.slot(s.look.face, c, bold, italic, cells)
+            if !p.wide { s.line[col] = c | (if bold { BOLD } else { 0 }) | (if italic { ITALIC } else { 0 }) }
+        }
+        .Grapheme(_) => { p.glyph = s.atlas.cluster(s.look.face, t.grapheme_at(row, col), bold, italic, cells) }
+        _ => {}
     }
-    p.glyph = s.atlas.slot(s.look.face, cp, style.has_attr(ui.tokens.ATTR_BOLD), style.has_attr(ui.tokens.ATTR_ITALIC), if p.wide { 2 } else { 1 })
     p
 }
 
-priv fn first_char(text: str) -> u32 {
-    for c in text.chars() { return c }
-    0
+/// Joins what the font joins in the row held by `line` and `fresh`. A run ends where the style
+/// or the color changes, and at the cursor, so that what is being edited shows as typed.
+priv fn Stage.join_row(mut s: Stage) {
+    let from: u64 = 0
+    while from < s.cols {
+        let to = from + 1
+        if s.line[from] & CHARACTER > 0x20 && s.fresh[from].cursor is .None {
+            while to < s.cols && s.line[to] & CHARACTER > 0x20 && s.line[to] & (BOLD | ITALIC) == s.line[from] & (BOLD | ITALIC) && s.fresh[to].fg == s.fresh[from].fg && s.fresh[to].cursor is .None { to += 1 }
+            let run: Vec<u32> = [s.line[c] & CHARACTER for c in from..to]
+            let slots = s.atlas.join(s.look.face, run, s.line[from] & BOLD != 0, s.line[from] & ITALIC != 0)
+            for i in 0..slots.len() { s.fresh[from + i].glyph = slots[i] }
+        }
+        from = to
+    }
 }
 
 /// Brings the picture up to date with `t`, repainting only the text rows that differ. `masks` has
@@ -303,10 +330,10 @@ pub fn Stage.show(mut s: Stage, t: vt.Terminal, masks: [bool]) needs { std.tasks
         let key = t.row_key(row)
         if !s.stale[row] && key == s.keys[row] && masks.is_empty() { continue }
         s.keys[row] = key
-        let differs = false
+        s.fresh.clear()
+        std.slice.fill(mut s.line, 0)
         for col in 0..s.cols {
-            let i = row * s.cols + col
-            let p = s.dress_cell(t, row, col, !masks.is_empty() && masks[i], base)
+            let p = s.dress_cell(t, row, col, !masks.is_empty() && masks[row * s.cols + col], base)
             if cursor.visible && row == cursor.row && col == cursor.col {
                 p.cursor = .Some(cursor.shape)
                 if cursor.shape is .Block {
@@ -314,8 +341,14 @@ pub fn Stage.show(mut s: Stage, t: vt.Terminal, masks: [bool]) needs { std.tasks
                     p.bg = s.ink(s.look.theme.cursor)
                 }
             }
-            if p != s.cells[i] {
-                s.cells[i] = p
+            s.fresh.push(p)
+        }
+        if s.look.face.ligatures { s.join_row() }
+        let differs = false
+        for col in 0..s.cols {
+            let i = row * s.cols + col
+            if s.fresh[col] != s.cells[i] {
+                s.cells[i] = s.fresh[col]
                 differs = true
             }
         }
@@ -378,7 +411,7 @@ priv fn paint_row(mut rows: [u8], stride: u64, x0: u64, p: u64, a: Atlas, cells:
             fill_rect(mut rows, stride, x, x + w, h / 6, h - h / 6, halfway(q.bg, q.fg).planes[p])
             continue
         }
-        if q.glyph != 0 { a.blend(q.glyph, mut rows, stride, x, q.fg.planes[p]) }
+        if q.glyph != 0 { a.blend(q.glyph, mut rows, stride, x, p, q.fg) }
         if !(q.underline is .None) { paint_underline(mut rows, stride, x, w, h, base, thin, q.underline, q.line.planes[p]) }
         if q.strike {
             let y = base - std.num.min(base, h / 4)

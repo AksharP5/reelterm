@@ -1,0 +1,139 @@
+/// Color glyphs: the little PNG pictures emoji fonts carry, in the two layouts in common use.
+namespace reelterm
+
+/// Where a font keeps its pictures. Each layout holds one or more sizes; the largest is used.
+@derive(Copy)
+pub enum Pictures {
+    None
+    /// `CBLC` and `CBDT`, as in Noto Color Emoji: the index of the chosen size, then the data.
+    Indexed { sizes: u64, size: u64, data: u64 }
+    /// `sbix`, as in Apple Color Emoji: the chosen strike.
+    Strike(u64)
+}
+
+pub fn find_pictures(d: [u8], cblc: u64, cbdt: u64, sbix: u64) -> Pictures {
+    let best: u64 = 0
+    let sharpest: u64 = 0
+    if cblc != 0 && cbdt != 0 {
+        for i in 0..std.num.min(u32_at(d, cblc + 4), 64) {
+            let at = cblc + 8 + i * 48
+            let ppem = u16_at(d, at + 44) >> 8
+            if ppem > sharpest { sharpest = ppem; best = at }
+        }
+        if best != 0 { return .Indexed { sizes: cblc, size: best, data: cbdt } }
+    }
+    if sbix == 0 { return .None }
+    for i in 0..std.num.min(u32_at(d, sbix + 4), 64) {
+        let at = sbix + u32_at(d, sbix + 8 + i * 4)
+        if u16_at(d, at) > sharpest { sharpest = u16_at(d, at); best = at }
+    }
+    if best == 0 { .None } else { .Strike(best) }
+}
+
+/// The bytes of a glyph's PNG as `(start, end)`, if it has one.
+pub fn Pictures.png(p: Pictures, d: [u8], glyph: u64) -> Option<(u64, u64)> {
+    let (from, to) = match p {
+        .None => return .None
+        .Strike(at) => {
+            let here = at + 4 + glyph * 4
+            (at + u32_at(d, here) + 8, at + u32_at(d, here + 4))
+        }
+        .Indexed { sizes, size, data } => indexed_png(d, sizes + u32_at(d, size), u32_at(d, size + 8), data, glyph)
+    }
+    if from + 8 > to || to > d.len() || !d[from..from + 4].eq(b"\x89PNG") { return .None }
+    .Some((from, to))
+}
+
+priv fn indexed_png(d: [u8], tables: u64, count: u64, data: u64, glyph: u64) -> (u64, u64) {
+    for i in 0..std.num.min(count, 65_536) {
+        let entry = tables + i * 8
+        let first = u16_at(d, entry)
+        if entry + 8 > d.len() { break }
+        if glyph < first || glyph > u16_at(d, entry + 2) { continue }
+        let table = tables + u32_at(d, entry + 4)
+        let k = glyph - first
+        let at: u64 = 0
+        match u16_at(d, table) {
+            1 => { at = u32_at(d, table + 8 + k * 4) }
+            2 => { at = k * u32_at(d, table + 8) }
+            3 => { at = u16_at(d, table + 8 + k * 2) }
+            4 => {
+                let n = u32_at(d, table + 8)
+                let found = false
+                for j in 0..std.num.min(n, 65_536) {
+                    if u16_at(d, table + 12 + j * 4) == glyph {
+                        at = u16_at(d, table + 14 + j * 4)
+                        found = true
+                        break
+                    }
+                }
+                if !found { continue }
+            }
+            5 => {
+                let n = u32_at(d, table + 20)
+                let found = false
+                for j in 0..std.num.min(n, 65_536) {
+                    if u16_at(d, table + 24 + j * 2) == glyph {
+                        at = j * u32_at(d, table + 8)
+                        found = true
+                        break
+                    }
+                }
+                if !found { continue }
+            }
+            _ => continue
+        }
+        // Small metrics, large metrics or none come before the length and the PNG itself.
+        let metrics: u64 = match u16_at(d, table + 2) {
+            17 => 5
+            18 => 8
+            19 => 0
+            _ => return (0, 0)
+        }
+        let start = data + u32_at(d, table + 4) + at + metrics
+        return (start + 4, start + 4 + u32_at(d, start))
+    }
+    (0, 0)
+}
+
+/// A picture scaled to a size, as coverage and straight colors.
+pub struct Tinted { pub w: u64, pub h: u64, pub cover: Vec<u8>, pub colors: Vec<Rgb> }
+
+/// Scales RGBA pixels to `w` by `h` with the filter the camera uses.
+pub fn scale_picture(pixels: [u8], from_w: u64, from_h: u64, w: u64, h: u64) -> Tinted {
+    let rx = from_w.to_f32() / w.to_f32()
+    let ry = from_h.to_f32() / h.to_f32()
+    let across = Axis.new(w, rx / 2.0, rx, from_w, COLUMN_ONE, 1)
+    let down = Axis.new(h, ry / 2.0, ry, from_h, COLUMN_ONE, 1)
+    // Colors are weighted by coverage, or the invisible pixels around a shape would tint its edge.
+    let rows: Vec<f32> = Vec.filled(w * from_h * 4, 0.0)
+    for y in 0..from_h {
+        for x in 0..w {
+            for k in 0..across.taps {
+                let at = (y * from_w + across.starts[x].to_u64() + k) * 4
+                let part = across.weights[x * across.taps + k].to_f32() * pixels[at + 3].to_f32()
+                let to = (y * w + x) * 4
+                rows[to + 3] += part
+                for c in 0..3u64 { rows[to + c] += part * pixels[at + c].to_f32() }
+            }
+        }
+    }
+    let out = Tinted { w, h, cover: Vec.with_capacity(w * h), colors: Vec.with_capacity(w * h) }
+    let one = COLUMN_ONE.to_f32() * COLUMN_ONE.to_f32()
+    for y in 0..h {
+        for x in 0..w {
+            let sum: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+            for k in 0..down.taps {
+                let from = ((down.starts[y].to_u64() + k) * w + x) * 4
+                let part = down.weights[y * down.taps + k].to_f32()
+                for c in 0..4u64 { sum[c] += part * rows[from + c] }
+            }
+            let solid = std.f32.max(sum[3], 1.0)
+            let tone: [u8; 3] = [0, 0, 0]
+            for c in 0..3u64 { tone[c] = std.f32.clamp(sum[c] / solid + 0.5, 0.0, 255.0).to_u8() }
+            out.cover.push(std.f32.clamp(sum[3] / one + 0.5, 0.0, 255.0).to_u8())
+            out.colors.push(Rgb { r: tone[0], g: tone[1], b: tone[2] })
+        }
+    }
+    out
+}

@@ -1,5 +1,6 @@
-/// Fonts: character maps, TrueType outlines and their coverage bitmaps. Every read is bounds-checked and answers zero
-/// past the end, so a damaged font draws blanks instead of stopping a render.
+/// Fonts: character maps, TrueType outlines and their coverage bitmaps. Every read is
+/// bounds-checked and answers zero past the end, so a damaged font draws blanks instead of
+/// stopping a render.
 namespace reelterm
 
 pub struct Font {
@@ -13,6 +14,11 @@ pub struct Font {
     priv metrics: u64
     priv cmap: u64
     priv cmap_wide: bool
+    /// What text joins, and what the characters of one cell join.
+    priv signs: Shaper
+    priv clusters: Shaper
+    priv gpos: u64
+    priv pictures: Pictures
     pub glyphs: u64
     pub units: f32
     pub ascent: f32
@@ -72,7 +78,8 @@ pub fn Font.parse(move data: Vec<u8>) -> Font fails { Fault } {
     let cmap = table(d, dir, b"cmap")
     let post = table(d, dir, b"CFF ")
     let cff: Option<Cff> = if post != 0 { Cff.parse(d, post) } else { .None }
-    if glyf == 0 && cff.is_none() { fail Fault { msg: "not a font with outlines Reelterm can read" } }
+    let pictures = find_pictures(d, table(d, dir, b"CBLC"), table(d, dir, b"CBDT"), table(d, dir, b"sbix"))
+    if glyf == 0 && cff.is_none() && pictures is .None { fail Fault { msg: "not a font Reelterm can read" } }
     if head == 0 || hhea == 0 || cmap == 0 { fail Fault { msg: "a required font table is missing" } }
     let sub: u64 = 0
     let wide = false
@@ -84,8 +91,14 @@ pub fn Font.parse(move data: Vec<u8>) -> Font fails { Fault } {
     }
     let units = u16_at(d, head + 18)
     if sub == 0 || units == 0 { fail Fault { msg: "the font has no Unicode character map" } }
+    let glyphs = u16_at(d, table(d, dir, b"maxp") + 4)
+    let gsub = table(d, dir, b"GSUB")
     Font {
         glyf
+        signs: Shaper.new(d, gsub, [b"calt", b"liga", b"clig"], glyphs)
+        clusters: Shaper.new(d, gsub, [b"ccmp"], glyphs)
+        gpos: table(d, dir, b"GPOS")
+        pictures
         cff: move cff
         loca: table(d, dir, b"loca")
         loca_long: u16_at(d, head + 50) != 0
@@ -93,7 +106,7 @@ pub fn Font.parse(move data: Vec<u8>) -> Font fails { Fault } {
         metrics: u16_at(d, hhea + 34)
         cmap: sub
         cmap_wide: wide
-        glyphs: u16_at(d, table(d, dir, b"maxp") + 4)
+        glyphs
         units: units.to_f32()
         ascent: i16_at(d, hhea + 4).to_f32()
         descent: 0.0 - i16_at(d, hhea + 6).to_f32()
@@ -373,10 +386,46 @@ priv fn accumulate(o: Outline, left: f32, top: f32, w: u64, h: u64) -> Vec<f32> 
     acc
 }
 
+/// Whether text can be joined at the glyph for `cp`.
+pub fn Font.joins(f: Font, cp: u32) -> bool { f.signs.starts_at(f.glyph(cp)) }
+
+/// Joins the glyphs of a run of text, one per cell.
+pub fn Font.join(f: Font, mut run: Vec<u32>) { f.signs.shape(f.data, mut run) }
+
+/// The glyphs that draw the characters of one cell, each with how far it is moved: a joined
+/// picture, or a letter and its accents.
+pub fn Font.compose(f: Font, chars: [u32]) -> Vec<(u64, f32, f32)> {
+    let run: Vec<u32> = [f.glyph(c).to_u32() for c in chars]
+    f.clusters.shape(f.data, mut run)
+    let out: Vec<(u64, f32, f32)> = [(run[0].to_u64(), 0.0, 0.0)]
+    for i in 1..run.len() {
+        let g = run[i].to_u64()
+        if g == 0 || run[i] == JOINED { continue }
+        // Without an anchor, a mark with no width of its own is drawn back over what came before.
+        let offset = mark_offset(f.data, f.gpos, run[0].to_u64(), g) ?? (if f.advance(g) == 0.0 { f.advance(run[0].to_u64()) } else { 0.0 }, 0.0)
+        out.push((g, offset.0, offset.1))
+    }
+    out
+}
+
+/// A glyph's own picture as RGBA pixels, in fonts that have them.
+pub fn Font.picture(f: Font, glyph: u64) -> Option<image.Image> {
+    let .Some((from, to)) = f.pictures.png(f.data, glyph) else { return .None }
+    (try image.decode(f.data[from..to], image.Caps { max_pixels: 1_000_000 })).ok()
+}
+
+pub fn Font.colored(f: Font) -> bool { !(f.pictures is .None) }
+
 /// Draws `glyph` at `place`. Blank and missing outlines answer an empty bitmap.
-pub fn Font.draw(f: Font, glyph: u64, place: Place) -> Bitmap {
+pub fn Font.draw(f: Font, glyph: u64, place: Place) -> Bitmap { f.draw_all([(glyph, 0.0, 0.0)], place) }
+
+/// Draws glyphs over each other, each moved by its own offset in font units.
+pub fn Font.draw_all(f: Font, glyphs: [(u64, f32, f32)], place: Place) -> Bitmap {
     let o = Outline { xs: [], ys: [] }
-    if f.cff is .Some(c) { c.outline(f.data, glyph, place, mut o) } else { f.outline(glyph, place.scale, place.shear * place.scale, 0.0, 0.0 - place.scale, place.dx, place.dy, 0, mut o) }
+    for (glyph, right, up) in glyphs {
+        let at = Place { dx: place.dx + (right + up * place.shear) * place.scale, dy: place.dy - up * place.scale, ..place }
+        if f.cff is .Some(c) { c.outline(f.data, glyph, at, mut o) } else { f.outline(glyph, at.scale, at.shear * at.scale, 0.0, 0.0 - at.scale, at.dx, at.dy, 0, mut o) }
+    }
     if o.xs.is_empty() { return Bitmap {} }
     let x0 = o.xs[0]
     let x1 = x0

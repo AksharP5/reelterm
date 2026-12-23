@@ -10,6 +10,8 @@ pub struct Settings {
     pub theme: Option<str> = .None
     @cli.Command(short: "f", value_name: "NAME", help: "jetbrains, plex, a font file or an installed family")
     pub font: Option<str> = .None
+    @cli.Command(help: "Draw => and != as they are typed, not as one sign")
+    pub no_ligatures: bool = false
     @cli.Command(value_name: "TEXT", help: "Title above the terminal")
     pub title: Option<str> = .None
     @cli.Command(short: "s", value_name: "SIZE", help: "720p, 1080p, 1440p, 4k, square, vertical or WxH (default 1080p; 960x540 for .gif)")
@@ -84,11 +86,14 @@ pub fn plan(path: str, s: Settings, cut: Cut, fps: u64, default_size: str, space
     let theme = s.theme ?? cut.theme ?? DEFAULT_THEME
     let font = s.font ?? cut.font ?? DEFAULT_FONT
     let title = s.title ?? cut.title ?? reel.title
+    let ligatures = cut.ligatures && !s.no_ligatures
     let look = Look { theme: load_theme(theme)?, face: load_face(font)?, title: title.clone() }
+    look.face.ligatures = ligatures
     look.face.cover(reel)
     let cues: Vec<Cue> = []
     for l in cut.looks {
         let face = load_face(l.font ?? font)?
+        face.ligatures = ligatures
         face.cover(reel)
         let next = Look { theme: load_theme(l.theme ?? theme)?, face: move face, title: title.clone() }
         cues.push(Cue { at: l.at.find(reel)?, look: move next })

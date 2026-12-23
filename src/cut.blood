@@ -21,6 +21,7 @@ pub struct Cut {
     pub idle: Option<f64> = .None
     pub speed: Option<f64> = .None
     pub sound: bool = false
+    pub ligatures: bool = true
     pub redact: Vec<str> = []
     pub looks: Vec<LookCut> = []
     pub shots: Vec<ShotCut> = []
@@ -50,6 +51,11 @@ priv fn number_of(key: str, v: toml.Value) -> f64 fails { Fault } {
         .Int(i) => i.to_f64()
         _ => fail Fault { msg: "'$key' is not a number" }
     }
+}
+
+priv fn flag_of(key: str, v: toml.Value) -> bool fails { Fault } {
+    let .Bool(b) = v else { fail Fault { msg: "'$key' is true or false" } }
+    b
 }
 
 priv fn items_of(key: str, v: toml.Value) -> [toml.Value] from { v } fails { Fault } {
@@ -114,7 +120,8 @@ priv fn Cut.set(mut c: Cut, key: str, v: toml.Value) fails { Fault } {
         "zoom" => c.zoom = .Some(number_of(key, v)?)
         "idle" => c.idle = .Some(number_of(key, v)?)
         "speed" => c.speed = .Some(number_of(key, v)?)
-        "sound" => c.sound = v is .Bool(true)
+        "sound" => c.sound = flag_of(key, v)?
+        "ligatures" => c.ligatures = flag_of(key, v)?
         "redact" => c.redact = [text_of(key, p)? for p in items_of(key, v)?]
         "look" => c.looks = [look_of(l)? for l in items_of(key, v)?]
         "shot" => c.shots = [shot_of(l)? for l in items_of(key, v)?]
