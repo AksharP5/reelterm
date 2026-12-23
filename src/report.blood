@@ -1,0 +1,76 @@
+/// What each command answers with `--json`: one object on standard output, whose keys are the field
+/// names here. Times are in seconds.
+namespace reelterm
+
+@derive(std.Json)
+pub struct Filmed {
+    pub film: str
+    pub seconds: f64
+    pub width: u64
+    pub height: u64
+    pub fps: u64
+    /// Nothing for `.y4m`, which FFmpeg has no part in.
+    pub encoder: Option<str>
+    pub secrets_hidden: u64
+    pub took: f64
+}
+
+@derive(std.Json)
+pub struct Recorded {
+    pub recording: str
+    pub seconds: f64
+    /// How the recorded command exited, for `-c`.
+    pub status: Option<u64>
+    pub film: Option<Filmed>
+}
+
+@derive(std.Json)
+pub struct Pictured {
+    pub image: str
+    /// When in the film each picture is, left to right and top to bottom.
+    pub at: Vec<f64>
+    pub width: u64
+    pub height: u64
+    pub secrets_hidden: u64
+}
+
+@derive(std.Json)
+pub struct Redacted { pub recording: str, pub secrets_hidden: u64 }
+
+@derive(std.Json)
+pub struct Marker { pub label: str, pub at: f64 }
+
+@derive(std.Json)
+pub struct Described {
+    pub title: str
+    pub columns: u64
+    pub rows: u64
+    pub recorded_seconds: f64
+    /// How long the recording takes in a film with these settings. Markers are in this time.
+    pub filmed_seconds: f64
+    pub secrets: u64
+    pub markers: Vec<Marker>
+}
+
+@derive(std.Json)
+pub struct Cursor { pub row: u64, pub column: u64, pub visible: bool }
+
+@derive(std.Json)
+pub struct Shown {
+    pub at: f64
+    pub columns: u64
+    pub rows: u64
+    pub lines: Vec<str>
+    /// Counted from 0, as the `area` of a shot is.
+    pub cursor: Cursor
+    pub secrets_hidden: u64
+}
+
+@derive(std.Json)
+pub struct Themes { pub themes: Vec<str> }
+
+@derive(std.Json)
+pub struct Failed { pub error: str }
+
+/// `ns` in seconds, to the millisecond.
+pub fn json_seconds(ns: u64) -> f64 { ((ns + 500_000) / MILLI).to_f64() / 1000.0 }

@@ -1,0 +1,70 @@
+---
+name: reelterm
+description: Film the terminal with Reelterm. Use to make a demo video, GIF or screenshot of a command-line program for a README, pull request or release, to re-record a demo that is out of date, or to restyle or redact an asciinema recording.
+---
+
+# Reelterm for agents
+
+`reelterm` records what a terminal prints into a `.cast` file, then films that file as often as you like. The recording is the only slow part to get right. Theme, font, size, camera and pauses are all chosen when you render, so change those by rendering again, not by recording again.
+
+Every command works without a terminal. Add `--json` for one JSON object on standard output; on failure it is `{"error": "..."}` and the exit status is not 0.
+
+## 1. Get a recording
+
+**A command that ends by itself:**
+
+```sh
+reelterm record tests.cast -c 'cargo test' --grid 90x26 --force --json
+```
+
+`status` in the answer, and the exit status, are the command's own. Nobody is at the keys, so a command that waits for one never ends. The film shows only what the command prints; to show it being typed, `run` it in a take.
+
+**Anything with typing in it** (a shell session, vim, a TUI): write a take, a script of keys with real programs behind it.
+
+```
+# demo.take
+size 90x26
+run cargo test
+until test result: ok
+mark passed
+wait 1.5
+```
+
+```sh
+reelterm record demo.cast --take demo.take --force --json
+```
+
+After every command, put `until` and a pattern from the end of its output, then `wait` for as long as a viewer needs to read it. (Filming cuts every pause to one second, unless you render with a larger `--idle`.) If the pattern doesn't come, the error shows what was on the screen instead. `reelterm guide takes` has every line a take can hold.
+
+Some programs, `git log` among them, open a pager and wait there: turn it off with `env GIT_PAGER=cat` at the top, or leave it with `key q`.
+
+Give the film setup of its own: put it before a `mark start`, end it with `run clear`, and render with `--from start`.
+
+**Done when** `reelterm screen demo.cast --at MARK` prints the text you expect at the end and at every marker.
+
+## 2. Film it
+
+```sh
+reelterm render demo.cast -o demo.mp4 --json
+```
+
+- For a README on GitHub: `-o demo.gif`, and keep the session under 20 seconds. In a GIF the camera stays still unless you pass `--zoom 1.6`, because every move makes the file many times larger.
+- For a social post: `--size square` or `--size vertical`, with `--sound`.
+- To hide a name or host the built-in rules can't know: `--redact REGEX`.
+- `reelterm render --help` lists the rest. For looks that change partway, or a camera you place yourself, keep the settings in a cut file: `reelterm guide cuts`.
+
+## 3. Look at it
+
+```sh
+reelterm still demo.cast --sheet 12 -o sheet.png
+```
+
+One picture of 12 moments, evenly spaced; `--json` gives the time of each. Pass `still`, `screen` and `info` the same settings and `--cut` as the render: then times and markers mean the same moment in all of them, and the picture is that frame of the film. `reelterm still demo.cast --at 6.5` is one moment at full size.
+
+**Done when** you have looked at the sheet and each of these holds:
+
+- Text is large enough to read at the size it will be shown. If not, record a smaller grid; 80x24 or less reads best.
+- Nothing private is on screen: usernames, paths, hosts, tokens. Redaction only knows common patterns.
+- The first and last pictures say what the demo is about.
+
+Commit the `.take` and the cut beside the film, so that the next person can make it again.

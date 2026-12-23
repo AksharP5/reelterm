@@ -114,7 +114,12 @@ priv fn Film.play_to(mut f: Film, now: u64) {
 }
 
 /// Moves to frame `index`, which must follow the last one. Answers whether the picture changed.
-pub fn Film.advance(mut f: Film, index: u64) -> bool needs { std.tasks.Tasks } {
+pub fn Film.advance(mut f: Film, index: u64) -> bool needs { std.tasks.Tasks } { f.step(index, true) }
+
+/// Moves to frame `index` like `advance`, but without taking the picture, which is most of the work.
+pub fn Film.pass(mut f: Film, index: u64) needs { std.tasks.Tasks } { let _ = f.step(index, false) }
+
+priv fn Film.step(mut f: Film, index: u64, draw: bool) -> bool needs { std.tasks.Tasks } {
     let now = index * SECOND / f.shape.fps
     f.play_to(now)
     let shot = f.prints[0].shot
@@ -133,7 +138,8 @@ pub fn Film.advance(mut f: Film, index: u64) -> bool needs { std.tasks.Tasks } {
     for p in mut f.prints {
         if !hold { p.stage.show(f.term, masks, redrawing) }
         p.shot = shot
-        if p.shoot(target, if index == 0 { 0.0 } else { dt }) { changed = true }
+        p.follow(target, if index == 0 { 0.0 } else { dt })
+        if draw && p.shoot() { changed = true }
     }
     if f.prints.len() < 2 { return changed }
     let t = (now - f.cue_at).to_f32() / WIPE.to_f32()
@@ -143,15 +149,15 @@ pub fn Film.advance(mut f: Film, index: u64) -> bool needs { std.tasks.Tasks } {
         return true
     }
     let edge = (std.f32.smoothstep(0.0, 1.0, t) * f.shape.width.to_f32() / 2.0).to_u64() * 2
-    if f.mixing && !changed && edge == f.wiped { return false }
+    if !draw || f.mixing && !changed && edge == f.wiped { return false }
     f.wiped = edge
     f.mixing = true
     wipe(f.prints[0].frame, f.prints[1].frame, edge, mut f.mixed)
     true
 }
 
-/// Moves this look's camera `dt` seconds toward `target` and takes the picture.
-priv fn Print.shoot(mut p: Print, target: Shot, dt: f32) -> bool needs { std.tasks.Tasks } {
+/// Moves this look's camera `dt` seconds toward `target`.
+priv fn Print.follow(mut p: Print, target: Shot, dt: f32) {
     let to = p.stage.frame(target)
     let aim = [to.x, to.y, to.ratio]
     for i in 0..3u64 {
@@ -160,6 +166,9 @@ priv fn Print.shoot(mut p: Print, target: Shot, dt: f32) -> bool needs { std.tas
         let still: f32 = if i == 2 { 0.0001 } else { 0.125 }
         if dt > 0.0 { let _ = motion.advance(mut p.aim[i], motion.CAMERA.enter, dt, still) }
     }
+}
+
+priv fn Print.shoot(mut p: Print) -> bool needs { std.tasks.Tasks } {
     let view = View { x: p.aim[0].x, y: p.aim[1].x, ratio: p.aim[2].x }
     p.lens.shoot(mut p.stage, view, mut p.frame)
 }

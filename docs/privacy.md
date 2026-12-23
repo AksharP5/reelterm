@@ -12,7 +12,7 @@ A new recording is readable only by you (mode `0600`). On Windows it has the per
 
 ## Redaction
 
-`render`, `still` and `redact` look for secrets on the finished screen, where text that was colored, wrapped or typed a letter at a time reads as one piece. When a rule finds one anywhere in the recording, Reelterm hides it everywhere, including while it's half typed.
+`render`, `still`, `screen` and `redact` look for secrets on the finished screen, where text that was colored, wrapped or typed a letter at a time reads as one piece. When a rule finds one anywhere in the recording, Reelterm hides it everywhere, including while it's half typed.
 
 The built-in rules cover:
 

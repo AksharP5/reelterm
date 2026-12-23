@@ -1,0 +1,43 @@
+/// A screen as plain text, for whoever cannot look at a picture of it.
+namespace reelterm
+
+/// The lines on `t`, with what `masks` hides blocked out and the blank ends of lines left off.
+pub fn screen_lines(t: vt.Terminal, masks: [bool]) -> Vec<str> {
+    let lines: Vec<str> = []
+    for row in 0..t.rows() {
+        let line = ""
+        for col in 0..t.cols() {
+            let cell = t.cell(row, col)
+            if cell.width() is .WideTail || cell.width() is .WideHead { continue }
+            if !masks.is_empty() && masks[row * t.cols() + col] {
+                line.push(if cell.width() is .Wide { "██" } else { "█" })
+                continue
+            }
+            match cell.content() {
+                .Scalar(c) => std.text.push_scalar(mut line, c)
+                .Grapheme(_) => {
+                    let text = t.grapheme_at(row, col)
+                    line.push(if text.starts_with(PLACEHOLDER) { " " } else { text })
+                }
+                _ => line.push(" ")
+            }
+        }
+        lines.push(line.trim_end().clone())
+    }
+    lines
+}
+
+/// `lines` as one text, down to the last that has anything on it.
+pub fn screen_text(move lines: Vec<str>) -> str {
+    while lines.len() > 0 && lines[lines.len() - 1].is_empty() { let _ = lines.try_pop() }
+    std.text.join(lines, "\n")
+}
+
+/// What the end of `reel` shows.
+pub fn last_screen(reel: Reel) -> str fails { Fault } {
+    let veil = Veil.new(true, [])?
+    veil.learn(reel)
+    let t = reel.terminal()
+    for e in reel.events { e.what.play(mut t) }
+    screen_text(screen_lines(t, veil.masks(t)))
+}

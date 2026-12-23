@@ -14,12 +14,16 @@ priv enum Do {
         command: Option<str>
         @cli.Command(value_name: "FILE", help: "Perform a take script instead of recording you")
         take: Option<str>
+        @cli.Command(value_name: "COLSxROWS", help: "Record COMMAND in a terminal of this size with nobody at the keys, as happens without a terminal (default 90x26)")
+        grid: Option<str>
         @cli.Command(value_name: "TEXT", help: "Title shown above the terminal in films")
         title: Option<str>
         @cli.Command(value_name: "FILE", help: "How to film it, as a TOML cut file")
         cut: Option<str>
         @cli.Command(help: "Replace FILE if it exists")
         force: bool
+        @cli.Command(help: "Answer with one JSON object")
+        json: bool
     }
     @cli.Command(help: "Turn a recording into a video")
     Render {
@@ -36,6 +40,8 @@ priv enum Do {
         quality: Option<u64>
         @cli.Command(value_name: "NAME", help: "An FFmpeg video encoder, such as h264_nvenc")
         encoder: Option<str>
+        @cli.Command(help: "Answer with one JSON object")
+        json: bool
     }
     @cli.Command(help: "Save one moment as a PNG")
     Still {
@@ -43,9 +49,23 @@ priv enum Do {
         file: str
         @cli.Command(value_name: "WHEN", help: "Seconds into the film, or a marker (default: the end)")
         at: Option<str>
+        @cli.Command(value_name: "N", help: "Put N moments, evenly spaced over the film, in one picture")
+        sheet: Option<u64>
         @cli.Command(short: "o", value_name: "FILE", help: "Where to write (default FILE.png)")
         output: Option<str>
         settings: Settings
+        @cli.Command(help: "Answer with one JSON object")
+        json: bool
+    }
+    @cli.Command(help: "Print what the screen shows at one moment, as text")
+    Screen {
+        @cli.Command(positional: true, value_name: "FILE", help: "An asciicast recording, v2 or v3")
+        file: str
+        @cli.Command(value_name: "WHEN", help: "Seconds into the film, or a marker (default: the end)")
+        at: Option<str>
+        settings: Settings
+        @cli.Command(help: "Answer with one JSON object")
+        json: bool
     }
     @cli.Command(help: "Play a recording in this terminal")
     Play {
@@ -64,14 +84,27 @@ priv enum Do {
         output: Option<str>
         @cli.Command(value_name: "REGEX", help: "Also hide whatever this matches (repeatable)")
         redact: Vec<str>
+        @cli.Command(help: "Answer with one JSON object")
+        json: bool
     }
     @cli.Command(help: "Describe a recording: size, length, markers, secrets")
     Info {
         @cli.Command(positional: true, value_name: "FILE", help: "An asciicast recording, v2 or v3")
         file: str
+        settings: Settings
+        @cli.Command(help: "Answer with one JSON object")
+        json: bool
     }
     @cli.Command(help: "List the built-in themes")
-    Themes
+    Themes {
+        @cli.Command(help: "Answer with one JSON object")
+        json: bool
+    }
+    @cli.Command(help: "Explain how to use Reelterm from a script or a coding agent")
+    Guide {
+        @cli.Command(positional: true, value_name: "TOPIC", help: "takes or cuts (default: an overview)")
+        topic: Option<str>
+    }
 }
 
 priv fn say(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(text) }
@@ -106,7 +139,12 @@ priv fn free_name() -> str needs { std.sys.Fs } {
     "reel-$n.cast"
 }
 
-priv fn do_record(file: Option<str>, command: Option<str>, take: Option<str>, title: str, cut: Option<str>, force: bool) -> u8
+/// Prints one line of JSON, or says `text` when nobody asked for that.
+priv fn answer<T: std.Json>(json: bool, report: T, text: str) needs { std.sys.Stdio } {
+    if json { print(std.json.encode(report)) } else { say(text) }
+}
+
+priv fn do_record(file: Option<str>, command: Option<str>, take: Option<str>, grid: Option<str>, title: str, cut: Option<str>, force: bool, json: bool) -> u8
     needs { WinConsole, pty.PtySys, std.os.Libc, std.sys.Poll, std.sys.Tty, std.sys.Fs, std.sys.Signals, std.sys.Env, std.sys.Stdio, std.sys.Process, std.tasks.Tasks } fails { Fault } {
     let wanted = if file is .Some(name) { name.clone() } else { free_name() }
     let film = film_ending(wanted)
@@ -117,56 +155,73 @@ priv fn do_record(file: Option<str>, command: Option<str>, take: Option<str>, ti
         if film is .None { fail Fault { msg: "--cut is for filming; give the film's name too, such as reel.mp4" } }
         let _ = load_cut(c)?
     }
+    if command.is_some() && take.is_some() { fail Fault { msg: "give either a command or a take" } }
     if !force && (std.sys.Fs.exists(path) ?? true) { fail Fault { msg: "$path exists; pass --force to replace it" } }
-    let status: u8 = 0
+    let status: Option<u64> = .None
     if take is .Some(script) {
         let text = std.sys.Fs.read_text(script) catch { _ => fail Fault { msg: "cannot read $script" } }
         let t = Take.parse(text) catch { Fault { msg } => fail Fault { msg: "$script: $msg" } }
-        t.perform(path, title) catch { Fault { msg } => fail Fault { msg: "$script: $msg" } }
+        t.perform(path, title) catch { Fault { msg } => fail Fault { msg: "$script: $msg\nWhat happened until then is in $path." } }
     } else {
-        if command is .None { say("recording to $path; type exit to finish") }
-        let ended = record(RecordOptions { path: path.clone(), command: command.clone(), title: title.clone() })?
+        let size: Option<(u64, u64)> = .None
+        if grid is .Some(g) { size = .Some(parse_grid(g) ?? fail Fault { msg: "--grid is COLSxROWS, such as 90x26" }) }
+        if command is .None && std.sys.Stdio.is_tty(2) { say("recording to $path; type exit to finish") }
+        let ended = record(RecordOptions { path: path.clone(), command: command.clone(), title: title.clone(), grid: size })?
         // A recorded command's own result matters to whatever ran us; how a shell was left does not.
         if command.is_some() {
-            status = match ended {
-                .Exited(code) => code.to_u8()
-                .Signaled(n) => (128 + n).to_u8()
+            status = .Some(match ended {
+                .Exited(code) => code.to_u8().to_u64()
+                .Signaled(n) => (128 + n).to_u8().to_u64()
                 .Unknown => 1
-            }
+            })
         }
     }
-    say("saved $path")
-    if film.is_some() { do_render(path, .Some(wanted), Settings { cut: cut.clone() }, .None, false, .None, .None)? } else { say("film it: reelterm render $path") }
-    status
+    if !json { say(if (status ?? 0) == 0 { "saved $path" } else { "saved $path; the command exited with ${status ?? 0}" }) }
+    let made: Option<Filmed> = .None
+    if film.is_some() { made = .Some(render(path, .Some(wanted), Settings { cut: cut.clone() }, .None, false, .None, .None, json)?) }
+    let next = if made is .Some(f) { f.told() } else { "film it: reelterm render $path" }
+    let seconds = if json { json_seconds(load(path)?.duration()) } else { 0.0 }
+    answer(json, Recorded { recording: path, seconds, status, film: move made }, next)
+    (status ?? 0).to_u8()
 }
 
-priv fn do_render(file: str, output: Option<str>, s: Settings, fps: Option<u64>, sound: bool, quality: Option<u64>, encoder: Option<str>)
+priv fn Filmed.told(f: Filmed) -> str {
+    let how = ""
+    // A stand-in for the usual encoder may not play everywhere, so say which it was.
+    if f.encoder is .Some(name) && name != "gif" && name != "libx264" && name != "libvpx-vp9" { how = " by $name" }
+    let hidden = if f.secrets_hidden == 0 { "" } else if f.secrets_hidden == 1 { ", 1 secret hidden" } else { ", ${f.secrets_hidden} secrets hidden" }
+    "${f.film}: ${seconds(seconds_to_ns(f.seconds))} s at ${f.width}x${f.height}, made in ${seconds(seconds_to_ns(f.took))} s$how$hidden"
+}
+
+priv fn render(file: str, output: Option<str>, move s: Settings, fps: Option<u64>, sound: bool, quality: Option<u64>, encoder: Option<str>, quiet: bool) -> Filmed
     needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Fault } {
     let path = output ?? beside(file, ".mp4")
     let raw = path == "-" || path.ends_with(".y4m")
     let gif = path.ends_with(".gif")
+    if path == "-" && quiet { fail Fault { msg: "with -o - the frames go to standard output, so there is no room for --json" } }
     if !raw && film_ending(path) is .None {
         fail Fault { msg: "'$path' does not end in .mp4, .webm, .mov, .mkv, .gif or .y4m" }
     }
-    let cut = if s.cut is .Some(c) { load_cut(c)? } else { Cut {} }
+    let cut = s.read_cut()?
+    // A GIF stores every pixel a moving camera shifts, which makes it some forty times larger.
+    if gif && s.zoom is .None && cut.zoom is .None { s.zoom = .Some("1") }
     let rate: u64 = fps ?? cut.fps ?? (if gif { 20u64 } else { 60 })
     if rate < 1 || rate > 240 { fail Fault { msg: "--fps is between 1 and 240" } }
     let began = std.perf.now_ns()
     let film = plan(file, s, cut, rate, if gif { "960x540" } else { "1080p" }, .Video)?
     let length = film.frames * SECOND / rate
-    let how = ""
+    let codec: Option<str> = .None
     if raw {
         write_y4m(mut film, path)?
     } else {
-        let live = std.sys.Stdio.is_tty(2) && std.sys.enable_vt_fd(2)
+        let live = !quiet && std.sys.Stdio.is_tty(2) && std.sys.enable_vt_fd(2)
         let total = film.frames
         let shown: u64 = 101
         // Away from the film, so that a render stopped halfway leaves nothing beside it.
         let wav = "${scratch_dir()}/reelterm-${std.sys.Process.pid()}.wav"
-        let codec = if encoder is .Some(name) { name.clone() } else { find_encoder(path)? }
-        // A stand-in for the usual encoder may not play everywhere, so say which it was.
-        if encoder is .None && codec != "gif" && codec != "libx264" && codec != "libvpx-vp9" { how = " by $codec" }
-        let e = Encode { path: path.clone(), crf: quality ?? 16, encoder: codec, sound: .None }
+        let name = if encoder is .Some(n) { n.clone() } else { find_encoder(path)? }
+        codec = .Some(name.clone())
+        let e = Encode { path: path.clone(), crf: quality ?? 16, encoder: name, sound: .None }
         if (sound || cut.sound) && !gif {
             std.sys.Fs.write_atomic(wav, typing_wav(film.taps, length)?) catch { _ => fail Fault { msg: "cannot write $wav" } }
             e.sound = .Some(wav.clone())
@@ -181,10 +236,16 @@ priv fn do_render(file: str, output: Option<str>, s: Settings, fps: Option<u64>,
         }?
         if live { let _ = try std.sys.Stdio.write_err_bytes("\r\x1b[K") }
     }
-    let took = std.perf.now_ns() - began
-    let hidden = film.hidden()
-    let note = if hidden == 0 { "" } else if hidden == 1 { ", 1 secret hidden" } else { ", $hidden secrets hidden" }
-    say("$path: ${seconds(length)} s at ${film.shape.width}x${film.shape.height}, made in ${seconds(took)} s$how$note")
+    Filmed {
+        film: path.clone()
+        seconds: json_seconds(length)
+        width: film.shape.width
+        height: film.shape.height
+        fps: rate
+        encoder: codec
+        secrets_hidden: film.hidden()
+        took: json_seconds(std.perf.now_ns() - began)
+    }
 }
 
 priv fn write_y4m(mut film: Film, path: str) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Fault } {
@@ -199,29 +260,86 @@ priv fn write_y4m(mut film: Film, path: str) needs { std.sys.Fs, std.sys.Stdio, 
     if !written { fail Fault { msg: "cannot write $path" } }
 }
 
-priv fn do_still(file: str, at: Option<str>, output: Option<str>, s: Settings)
-    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Fault } {
-    let path = output ?? beside(file, ".png")
-    let cut = if s.cut is .Some(c) { load_cut(c)? } else { Cut {} }
-    let film = plan(file, s, cut, 60, "1080p", .Rgb)?
-    let when = if at is .Some(text) { film.find(Moment.parse(text))? } else { film.frames * SECOND / 60 }
-    let last = std.num.min(when * 60 / SECOND, film.frames - 1)
-    for i in 0..last + 1 { let _ = film.advance(i) }
-    let f = film.picture()
+/// The most a picture in a sheet measures, either way.
+priv const TILE: u64 = 480
+
+/// Copies `f`, which holds planar RGB, into `canvas`, `w` by `h` pixels with its top left corner at `left`, `top`.
+priv fn paste(f: Frame, mut canvas: image.Image, left: u64, top: u64, w: u64, h: u64) {
     let n = f.width * f.height
     let pixels: Vec<u8> = Vec.with_capacity(n * 4)
     for i in 0..n {
         for p in 0..3u64 { pixels.push(f.data[p * n + i]) }
         pixels.push(255)
     }
-    try {
-        let png = image.png_encode(image.Image { w: f.width.to_u32(), h: f.height.to_u32(), pixels: move pixels })?
-        std.sys.Fs.write_atomic(path, png)?
-    } catch { _ => fail Fault { msg: "cannot write $path" } }
-    say(path)
+    if w != f.width { pixels = scale_picture(pixels, f.width, f.height, w, h).pixels() }
+    for y in 0..h {
+        let to = ((top + y) * canvas.w.to_u64() + left) * 4
+        let _ = std.slice.copy_bytes(mut canvas.pixels[to..to + w * 4], pixels[y * w * 4..(y + 1) * w * 4])
+    }
 }
 
-priv fn do_redact(file: str, output: Option<str>, patterns: [str]) needs { std.sys.Fs, std.sys.Stdio } fails { Fault } {
+priv fn do_still(file: str, at: Option<str>, sheet: Option<u64>, output: Option<str>, s: Settings, json: bool)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Fault } {
+    let count = sheet ?? 1
+    if count < 1 || count > 100 { fail Fault { msg: "--sheet is between 1 and 100 pictures" } }
+    if sheet.is_some() && at.is_some() { fail Fault { msg: "--sheet covers the whole film; use --from and --to for a part of it" } }
+    let path = output ?? beside(file, ".png")
+    let cut = s.read_cut()?
+    let film = plan(file, s, cut, 60, "1080p", .Rgb)?
+    let last = film.frames - 1
+    if at is .Some(text) {
+        let when = film.find(Moment.parse(text))?
+        if when * 60 / SECOND > film.frames { fail Fault { msg: "the film is ${seconds(film.frames * SECOND / 60)} s long" } }
+        last = std.num.min(when * 60 / SECOND, last)
+    }
+    let Shape { width: w, height: h, .. } = film.shape
+    let columns: u64 = 1
+    while columns * columns < count { columns += 1 }
+    if sheet.is_some() && std.num.max(w, h) > TILE {
+        let long = std.num.max(w, h)
+        w = w * TILE / long
+        h = h * TILE / long
+    }
+    let (width, height) = (w * columns, h * ((count + columns - 1) / columns))
+    let canvas = image.Image { w: width.to_u32(), h: height.to_u32(), pixels: Vec.filled(width * height * 4, 255u8) }
+    let times: Vec<f64> = []
+    let next: u64 = 0
+    for i in 0..count {
+        let stop = if count == 1 { last } else { last * i / (count - 1) }
+        while next < stop {
+            film.pass(next)
+            next += 1
+        }
+        if next == stop { let _ = film.advance(next) }
+        next = stop + 1
+        paste(film.picture(), mut canvas, i % columns * w, i / columns * h, w, h)
+        times.push(json_seconds(stop * SECOND / 60))
+    }
+    try {
+        let png = image.png_encode(canvas)?
+        std.sys.Fs.write_atomic(path, png)?
+    } catch { _ => fail Fault { msg: "cannot write $path" } }
+    let told = if count == 1 { path.clone() } else { "$path: ${std.text.join([seconds(seconds_to_ns(t)) for t in times], ", ")} s" }
+    answer(json, Pictured { image: path.clone(), at: move times, width, height, secrets_hidden: film.hidden() }, told)
+}
+
+priv fn do_screen(file: str, at: Option<str>, s: Settings, json: bool) needs { std.sys.Fs, std.sys.Stdio } fails { Fault } {
+    let cut = s.read_cut()?
+    let reel = load_part(file, s, cut)?
+    let when = if at is .Some(text) { Moment.parse(text).find(reel)? } else { reel.duration() }
+    if when > reel.duration() { fail Fault { msg: "the film's last change is at ${seconds(reel.duration())} s" } }
+    let veil = s.veil(cut, reel)?
+    let t = reel.terminal()
+    for e in reel.events { if e.at <= when { e.what.play(mut t) } }
+    let lines = screen_lines(t, veil.masks(t))
+    if !json { return print(screen_text(move lines)) }
+    let c = t.cursor()
+    let cursor = Cursor { row: c.row, column: c.col, visible: c.visible && t.modes().cursor_visible }
+    let shown = Shown { at: json_seconds(when), columns: t.cols(), rows: t.rows(), lines: move lines, cursor, secrets_hidden: veil.found() }
+    print(std.json.encode(shown))
+}
+
+priv fn do_redact(file: str, output: Option<str>, patterns: [str], json: bool) needs { std.sys.Fs, std.sys.Stdio } fails { Fault } {
     let path = output ?? beside(file, "-redacted.cast")
     if path == file { fail Fault { msg: "write the redacted copy to another file, and check it before deleting the original" } }
     let reel = load(file)?
@@ -237,25 +355,39 @@ priv fn do_redact(file: str, output: Option<str>, patterns: [str]) needs { std.s
         defer { let _ = try std.sys.Fs.close(move out) }
         std.sys.Fs.write_all(out, copy.encode())?
     } catch { _ => fail Fault { msg: "cannot write $path" } }
-    say("$path: ${if veil.found() == 1 { "1 secret" } else { "${veil.found()} secrets" }} hidden")
+    let told = "$path: ${if veil.found() == 1 { "1 secret" } else { "${veil.found()} secrets" }} hidden"
+    answer(json, Redacted { recording: path.clone(), secrets_hidden: veil.found() }, told)
 }
 
-priv fn do_info(file: str) needs { std.sys.Fs, std.sys.Stdio } fails { Fault } {
-    let reel = load(file)?
-    let (cols, rows) = reel.max_size()
-    print("size      ${cols}x$rows")
-    print("length    ${seconds(reel.duration())} s")
-    let events = reel.events.len()
-    let veil = Veil.new(true, [])?
-    veil.learn(reel)
-    reel.tighten(SECOND, 1.0)
-    print("filmed    ${seconds(reel.duration())} s with pauses held to 1 s")
-    print("events    $events")
-    print("secrets   ${veil.found()}")
-    for e in reel.events { if e.what is .Mark(label) { print("marker    ${seconds(e.at)} s  $label") } }
+priv fn do_info(file: str, s: Settings, json: bool) needs { std.sys.Fs, std.sys.Stdio } fails { Fault } {
+    let recorded = load(file)?.duration()
+    let cut = s.read_cut()?
+    let reel = load_part(file, s, cut)?
+    let (columns, rows) = reel.max_size()
+    let veil = s.veil(cut, reel)?
+    let d = Described {
+        title: if veil.gives_away(reel.title) { "" } else { reel.title.clone() }
+        columns
+        rows
+        recorded_seconds: json_seconds(recorded)
+        filmed_seconds: json_seconds(reel.duration())
+        secrets: veil.found()
+        markers: []
+    }
+    for e in reel.events {
+        if e.what is .Mark(label) && !veil.gives_away(label) { d.markers.push(Marker { label: label.clone(), at: json_seconds(e.at) }) }
+    }
+    if json { return print(std.json.encode(d)) }
+    if !d.title.is_empty() { print("title     ${d.title}") }
+    print("size      ${d.columns}x${d.rows}")
+    print("recorded  ${seconds(recorded)} s")
+    print("filmed    ${seconds(reel.duration())} s")
+    print("secrets   ${d.secrets}")
+    for m in d.markers { print("marker    ${m.label}, ${seconds(seconds_to_ns(m.at))} s into the film") }
 }
 
-priv fn do_themes() needs { std.os.Libc, std.sys.Fs, std.sys.Stdio } fails { Fault } {
+priv fn do_themes(json: bool) needs { std.os.Libc, std.sys.Fs, std.sys.Stdio } fails { Fault } {
+    if json { return print(std.json.encode(Themes { themes: theme_names() })) }
     let colored = std.sys.Stdio.is_tty(1) && std.sys.enable_vt_fd(1)
     for name in theme_names() {
         if !colored {
@@ -273,20 +405,40 @@ priv fn do_themes() needs { std.os.Libc, std.sys.Fs, std.sys.Stdio } fails { Fau
     }
 }
 
+priv fn do_guide(topic: Option<str>) needs { std.sys.Stdio } fails { Fault } {
+    print(match topic ?? "" {
+        "" => reelterm.guides.GUIDE
+        "takes" => reelterm.guides.TAKES
+        "cuts" => reelterm.guides.CUTS
+        other => fail Fault { msg: "there is no guide to '$other' (there is one to takes and one to cuts)" }
+    })
+}
+
 priv fn run(args: Vec<str>) -> u8
     needs { WinConsole, pty.PtySys, std.os.Libc, std.sys.Poll, std.sys.Tty, std.sys.Fs, std.sys.Signals, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks }
     fails { Fault } {
     // Someone who types only the name wants to know what it does.
     let words: Vec<str> = if args.is_empty() { ["--help"] } else { args }
-    let what = cli.parse_versioned<Do>("reelterm", VERSION, words) catch { usage => return cli.report(usage) }
+    let json = words.contains("--json")
+    let what = cli.parse_versioned<Do>("reelterm", VERSION, words) catch {
+        usage => {
+            if json && usage.code != 0 { print(std.json.encode(Failed { error: usage.message.trim() })) }
+            return cli.report(usage)
+        }
+    }
     match move what {
-        .Record { file, command, take, title, cut, force } => return do_record(file, command, take, title ?? "", cut, force)?
-        .Render { file, output, settings, fps, sound, quality, encoder } => do_render(file, output, settings, fps, sound, quality, encoder)?
-        .Still { file, at, output, settings } => do_still(file, at, output, settings)?
+        .Record { file, command, take, grid, title, cut, force, json } => return do_record(file, command, take, grid, title ?? "", cut, force, json)?
+        .Render { file, output, settings, fps, sound, quality, encoder, json } => {
+            let made = render(file, output, settings, fps, sound, quality, encoder, json)?
+            answer(json, made, made.told())
+        }
+        .Still { file, at, sheet, output, settings, json } => do_still(file, at, sheet, output, settings, json)?
+        .Screen { file, at, settings, json } => do_screen(file, at, settings, json)?
         .Play { file, speed, idle } => play(file, speed, idle)?
-        .Redact { file, output, redact } => do_redact(file, output, redact)?
-        .Info { file } => do_info(file)?
-        .Themes => do_themes()?
+        .Redact { file, output, redact, json } => do_redact(file, output, redact, json)?
+        .Info { file, settings, json } => do_info(file, settings, json)?
+        .Themes { json } => do_themes(json)?
+        .Guide { topic } => do_guide(topic)?
     }
     0
 }
@@ -294,8 +446,10 @@ priv fn run(args: Vec<str>) -> u8
 pub fn main() -> u8 {
     provide { std.sys.Host, std.os.Libc, pty.PtySys, WinConsole, std.tasks.PoolTasks } {
         std.sys.Process.ignore_sigpipe()
-        run(std.os.args()) catch {
+        let args = std.os.args()
+        run(args.clone()) catch {
             Fault { msg } => {
+                if args.contains("--json") { print(std.json.encode(Failed { error: msg.clone() })) }
                 std.sys.Stdio.eprintln("reelterm: $msg")
                 1
             }

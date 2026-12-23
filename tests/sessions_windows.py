@@ -28,7 +28,8 @@ if sys.argv[1] == "inside":
 from winpty import PtyProcess
 
 REELTERM = os.path.abspath(sys.argv[1])
-os.chdir(tempfile.mkdtemp())
+work = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+os.chdir(work.name)
 os.environ["REELTERM_RECORDING"] = ""
 del os.environ["REELTERM_RECORDING"]
 
@@ -165,9 +166,17 @@ def test_take():
     assert "is 42" in output("take.cast") and "answered" in [row[2] for row in events("take.cast")[1]]
 
 
+def test_without_a_terminal():
+    argv = [REELTERM, "record", "alone.cast", "-c", "mode con & exit 7", "--json"]
+    done = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, creationflags=subprocess.DETACHED_PROCESS)
+    assert done.returncode == 7 and json.loads(done.stdout)["status"] == 7, done.stderr
+    assert "90" in output("alone.cast")
+
+
 tests = [value for name, value in list(globals().items()) if name.startswith("test_")]
 for test in tests:
     if len(sys.argv) > 2 and sys.argv[2] not in test.__name__:
         continue
     test()
     print(f"ok {test.__name__[5:].replace('_', ' ')}", flush=True)
+os.chdir(os.path.dirname(REELTERM))  # Windows keeps a folder that a program is in.

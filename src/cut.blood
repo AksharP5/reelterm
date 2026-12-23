@@ -20,6 +20,8 @@ pub struct Cut {
     pub zoom: Option<f64> = .None
     pub idle: Option<f64> = .None
     pub speed: Option<f64> = .None
+    pub from: Option<Moment> = .None
+    pub to: Option<Moment> = .None
     pub sound: bool = false
     pub ligatures: bool = true
     pub redact: Vec<str> = []
@@ -120,6 +122,8 @@ priv fn Cut.set(mut c: Cut, key: str, v: toml.Value) fails { Fault } {
         "zoom" => c.zoom = .Some(number_of(key, v)?)
         "idle" => c.idle = .Some(number_of(key, v)?)
         "speed" => c.speed = .Some(number_of(key, v)?)
+        "from" => c.from = .Some(moment_of(key, v)?)
+        "to" => c.to = .Some(moment_of(key, v)?)
         "sound" => c.sound = flag_of(key, v)?
         "ligatures" => c.ligatures = flag_of(key, v)?
         "redact" => c.redact = [text_of(key, p)? for p in items_of(key, v)?]

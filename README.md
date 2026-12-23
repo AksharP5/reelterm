@@ -83,6 +83,14 @@ For a demo that keeps up with your product, write a [take](docs/takes.md) and le
 reelterm record demo.mp4 --take demo.take
 ```
 
+### With a coding agent
+
+Every command works without a terminal, and answers in JSON with `--json`. An agent can also check its own work: `reelterm screen` prints a moment as text, `reelterm still --sheet 12` puts a whole film in one picture, and a take that goes wrong shows the screen it got stuck on. Teach yours with the [skill](skills/reelterm/SKILL.md), or tell it to run `reelterm guide`:
+
+```sh
+npx skills add AksharP5/reelterm
+```
+
 ## Themes
 
 <table>
@@ -104,13 +112,15 @@ All six are the same moment of the same recording. A theme is 21 colors, and [yo
 
 | Command | What it does |
 |---|---|
-| `record [FILE]` | Records your shell (PowerShell on Windows). With a film's name, films it too. `-c 'cargo test'` records one command and passes on its exit status. `--take FILE` performs a [script](docs/takes.md) instead of recording you. |
+| `record [FILE]` | Records your shell (PowerShell on Windows). With a film's name, films it too. `-c 'cargo test'` records one command and passes on its exit status, with or without a terminal. `--take FILE` performs a [script](docs/takes.md) instead of recording you. |
 | `render FILE` | Makes an `.mp4`, `.webm`, `.mov`, `.mkv`, `.gif` or `.y4m`. `-o -` writes raw frames to a pipe. |
-| `still FILE` | Saves one moment as a PNG. |
+| `still FILE` | Saves one moment as a PNG, or several in one with `--sheet 12`. |
+| `screen FILE` | Prints what one moment shows, as text. |
 | `play FILE` | Plays the recording in your terminal. Space pauses, `q` stops. |
 | `redact FILE` | Writes a copy with the secrets gone from the file itself, [for sharing](docs/privacy.md#sharing-a-recording). |
 | `info FILE` | Shows size, length, markers and how many secrets it holds. |
 | `themes` | Lists the themes. |
+| `guide [takes\|cuts]` | Explains Reelterm to a script writer or an agent. |
 
 The options you'll reach for, on `render` and `still`:
 
@@ -118,7 +128,7 @@ The options you'll reach for, on `render` and `still`:
 |---|---|
 | `--theme`, `--font`, `--title` | The look. `--font` takes `jetbrains`, `plex`, a font file or an installed family such as `"Fira Code"`. |
 | `--size` | `720p`, `1080p`, `1440p`, `4k`, `square`, `vertical` or `WxH`. |
-| `--zoom 2` | How close the camera gets. `--zoom 1` keeps it still. |
+| `--zoom 2` | How close the camera gets. `--zoom 1` keeps it still, as a GIF does unless you say otherwise: moving makes one many times larger. |
 | `--idle 0.5`, `--speed 1.5` | Shorter pauses, faster playback. |
 | `--from`, `--to` | Film a part: seconds into the recording, or a marker. |
 | `--redact REGEX` | Hide something of your own, such as a hostname. |

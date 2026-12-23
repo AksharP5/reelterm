@@ -9,10 +9,12 @@ theme = "ember"
 font = "jetbrains"
 size = "1080p"
 fps = 60
-zoom = 1.6        # how close the camera gets
+zoom = 1.6        # how close the camera gets; 1 keeps it still
 idle = 1          # longest pause, in seconds
 speed = 1
 sound = true
+from = "start"    # leave out what comes before this
+to = 42
 ligatures = true  # draw => and != as one sign, if the font can
 redact = ['\S+\.internal']
 
@@ -30,9 +32,9 @@ Every setting is optional, and a flag on the command line wins over the file. A 
 
 ## Moments
 
-`at` is a marker's name, or a number of seconds into the film. "Into the film" means after long pauses are cut and `speed` is applied. `reelterm info` lists the markers in a recording. Markers come from a [take](takes.md), or from asciinema's marker key.
+`at` is a marker's name, or a number of seconds into the film. "Into the film" means after long pauses are cut and `speed` is applied. `reelterm info demo.cast --cut demo.cut.toml` lists the markers and when each is in the film. Markers come from a [take](takes.md), or from asciinema's marker key.
 
-`--from` and `--to` are different: they count seconds in the recording, before anything is cut.
+`from` and `to` are different: they count seconds in the recording, before anything is cut.
 
 ## Looks
 

@@ -69,7 +69,7 @@ pub fn Veil.new(builtin: bool, patterns: [str]) -> Veil fails { Fault } {
     for i in first..RULES.len() + patterns.len() {
         let pattern = if i < RULES.len() { RULES[i].clone() } else { patterns[i - RULES.len()].clone() }
         let rule = regex.Matcher.compile(pattern, regex.CompileOptions { budget: .Runtime }) catch {
-            e => fail Fault { msg: "'$pattern' is not a usable pattern: $e" }
+            regex.Refused { why, .. } => fail Fault { msg: "'$pattern' is not a usable pattern: $why" }
         }
         rules.push(move rule)
     }

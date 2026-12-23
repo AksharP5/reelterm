@@ -68,6 +68,20 @@ pub struct RecordOptions {
     /// A line for the system's command shell, or nothing for the user's own shell.
     pub command: Option<str> = .None
     pub title: str = ""
+    /// Columns and rows of a terminal with nobody at the keys, instead of the one we run in.
+    pub grid: Option<(u64, u64)> = .None
+}
+
+/// The size of a terminal nobody chose one for.
+pub const GRID: (u64, u64) = (90, 26)
+
+/// Starts what `o` records.
+priv fn start(o: RecordOptions, move options: pty.SpawnOptions) -> pty.Pty needs { pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let line = o.command ?? return pty.Pty.spawn(default_shell(), [], options)?
+    if !(std.os.target() is .Windows) { return pty.Pty.spawn("/bin/sh", ["-c", line.clone()], options)? }
+    // cmd has its own idea of quotes, so the line has to reach it untouched.
+    options.raw_win_args = .Some("/d /s /c \"$line\"")
+    pty.Pty.spawn("cmd.exe", [], options)?
 }
 
 /// Opens a recording for writing, readable by its owner only: until it is redacted it can hold
@@ -75,6 +89,25 @@ pub struct RecordOptions {
 pub fn create_recording(path: str) -> std.os.Fd needs { std.sys.Fs } fails { std.sys.IoError } {
     let file = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .Truncate, 0o600)?
     file
+}
+
+/// Records a command with nobody at the keys, and answers how it ended.
+priv fn record_unattended(o: RecordOptions, grid: (u64, u64)) -> pty.ExitStatus
+    needs { pty.PtySys, std.os.Libc, std.sys.Fs, std.sys.Env } fails { Fault, std.sys.IoError } {
+    let options = pty.SpawnOptions.new(grid_size(grid.0, grid.1))
+    options.env = .Overlay([(NESTED_VAR, "1"), ("TERM", "xterm-256color"), ("COLORTERM", "truecolor")])
+    let child = start(o, move options)?
+    errdefer { let _ = child.kill_and_close() }
+    let file = create_recording(o.path)?
+    defer { let _ = try std.sys.Fs.close(move file) }
+    let s = Rehearsal.new(grid.0, grid.1, o.title)
+    while !s.ended {
+        s.listen(mut child, TICK) { _ => false }?
+        s.capture.flush(file)?
+    }
+    s.capture.finish()
+    s.capture.flush(file)?
+    child.close()
 }
 
 /// Records until the program exits, and answers how it ended.
@@ -85,20 +118,18 @@ pub fn record(o: RecordOptions) -> pty.ExitStatus
         fail Fault { msg: "already recording; finish this session (exit) before starting another" }
     }
     try {
+        if o.command.is_some() && o.grid.is_some() { return record_unattended(o, o.grid ?? GRID)? }
         let console = Console.open() catch {
-            _ => fail Fault { msg: "record needs a terminal; use --take to record a script without one" }
+            _ => {
+                if o.command.is_some() { return record_unattended(o, GRID)? }
+                fail Fault { msg: "recording a shell needs a terminal to type in; without one, record a command with -c, or what to type with --take" }
+            }
         }
         defer { let _ = try console.close() }
         let size = console.size()?
         let options = pty.SpawnOptions.new(child_size(size))
         options.env = .Overlay([(NESTED_VAR, "1")])
-        let child = if o.command is .Some(line) {
-            if std.os.target() is .Windows {
-                // cmd has its own idea of quotes, so the line has to reach it untouched.
-                options.raw_win_args = .Some("/d /s /c \"$line\"")
-                pty.Pty.spawn("cmd.exe", [], options)?
-            } else { pty.Pty.spawn("/bin/sh", ["-c", line.clone()], options)? }
-        } else { pty.Pty.spawn(default_shell(), [], options)? }
+        let child = start(o, move options)?
         errdefer { let _ = child.kill_and_close() }
         let file = create_recording(o.path)?
         defer { let _ = try std.sys.Fs.close(move file) }
