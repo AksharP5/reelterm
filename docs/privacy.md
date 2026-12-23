@@ -16,11 +16,11 @@ A new recording is readable only by you (mode `0600`).
 
 The built-in rules cover:
 
-- AWS, GitHub, GitLab, Slack, npm, Google, Stripe, OpenAI and Anthropic keys
-- JSON web tokens and `Bearer` headers
-- PEM private keys
-- values after `password`, `secret`, `token`, `api_key` and similar names
-- passwords in URLs
+- keys with a known shape, from AWS, GitHub, GitLab, Slack, Google, Stripe, OpenAI, Anthropic, Groq, xAI, Perplexity, npm, PyPI, Docker, Hugging Face, SendGrid, Shopify, DigitalOcean, Linear, Notion, Supabase, Databricks and Telegram
+- JSON web tokens, and `Bearer` and `Basic` headers
+- PEM private keys and age keys
+- values after `password`, `secret`, `token`, `api_key` and similar names, and after flags such as `--password`
+- passwords and tokens in URLs
 
 Add your own with `--redact REGEX`, or `redact = [...]` in a [cut](cuts.md). If the pattern has a group, only the group is hidden:
 
@@ -30,7 +30,7 @@ reelterm render reel.cast --redact '\S+@corp\.example' --redact 'customer: (\w+)
 
 A film that hides something says so: `reel.mp4: 12.4 s at 1920x1080, made in 1.9 s, 2 secrets hidden`.
 
-**Watch the film before you share it.** Rules can't know that `hunter2` in the middle of a sentence is a password, or that a customer's name shouldn't be there. A match under six letters is only hidden where a rule found it, so `password=blue` doesn't blank out every "blue" on screen.
+**Watch the film before you share it.** Rules can't know that `hunter2` in the middle of a sentence is a password, or that a customer's name shouldn't be there. A match that could be an ordinary word, because it's shorter than six characters or has only letters, is hidden only where a rule found it. That way `password=blue` doesn't blank out every "blue" on screen.
 
 ## Sharing a recording
 
