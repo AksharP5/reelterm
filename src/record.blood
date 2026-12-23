@@ -16,7 +16,7 @@ priv fn child_size(size: std.sys.Winsize) -> pty.WinSize {
 
 /// Relays between the terminal and the child until the child hangs up or a signal ends the run.
 priv fn relay(mut child: pty.Pty, mut console: Console, mut watch: Watch, file: std.os.Fd, mut take: Capture, size: std.sys.Winsize)
-    needs { WinConsole, pty.PtySys, std.os.Libc, std.sys.Poll, std.sys.Tty, std.sys.Fs, std.sys.Signals }
+    needs { WinConsole, SharedMemory, pty.PtySys, std.os.Libc, std.sys.Poll, std.sys.Tty, std.sys.Fs, std.sys.Signals }
     fails { std.sys.IoError } {
     let screen = std.bytes.Bytes.with_capacity(65_536)
     let typed = std.bytes.Bytes.new()
@@ -35,8 +35,9 @@ priv fn relay(mut child: pty.Pty, mut console: Console, mut watch: Watch, file: 
             screen.clear()
             if read_now(mut child, mut screen)? is .Some(n) {
                 if n == 0 { return }
-                console.write(screen)?
+                // First, because the terminal may delete a picture that this names.
                 take.output(screen)
+                console.write(screen)?
             }
         }
         if !typed.is_empty() {
@@ -101,7 +102,7 @@ priv fn see_out(move child: pty.Pty) -> pty.ExitStatus needs { pty.PtySys, std.o
 
 /// Records a command with nobody at the keys, and answers how it ended.
 priv fn record_unattended(o: RecordOptions, grid: (u64, u64)) -> pty.ExitStatus
-    needs { pty.PtySys, std.os.Libc, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { std.sys.IoError } {
+    needs { SharedMemory, pty.PtySys, std.os.Libc, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { std.sys.IoError } {
     let options = pty.SpawnOptions.new(grid_size(grid.0, grid.1))
     options.env = .Overlay([(NESTED_VAR, "1"), ("TERM", "xterm-256color"), ("COLORTERM", "truecolor")])
     let child = start(o, move options)?
@@ -120,7 +121,7 @@ priv fn record_unattended(o: RecordOptions, grid: (u64, u64)) -> pty.ExitStatus
 
 /// Records until the program exits, and answers how it ended.
 pub fn record(o: RecordOptions) -> pty.ExitStatus
-    needs { WinConsole, pty.PtySys, std.os.Libc, std.sys.Poll, std.sys.Tty, std.sys.Fs, std.sys.Signals, std.sys.Env, std.sys.Stdio, std.sys.Clock }
+    needs { WinConsole, SharedMemory, pty.PtySys, std.os.Libc, std.sys.Poll, std.sys.Tty, std.sys.Fs, std.sys.Signals, std.sys.Env, std.sys.Stdio, std.sys.Clock }
     fails { Fault } {
     if std.sys.Env.var(NESTED_VAR) is .Some(_) {
         fail Fault { msg: "already recording; finish this session (exit) before starting another" }

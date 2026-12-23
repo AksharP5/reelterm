@@ -4,7 +4,7 @@
 namespace reelterm
 
 /// Encoded events waiting for the disk. `carry` holds the bytes of a character split across two
-/// reads, because an event has to be valid text by itself.
+/// reads, because an event has to be valid text by itself, or of a picture's name.
 pub struct Capture {
     pub pending: std.bytes.Bytes
     pub count: u64 = 0
@@ -33,13 +33,14 @@ priv fn Capture.put(mut c: Capture, what: What) {
 /// is not the program's output, and would leave another terminal typing gibberish after `play`.
 priv const GREETING: str = "\x1b[?9001h\x1b[?1004h"
 
-pub fn Capture.output(mut c: Capture, bytes: [u8]) {
+pub fn Capture.output(mut c: Capture, bytes: [u8]) needs { SharedMemory, std.os.Libc, std.sys.Fs } {
     if c.count == 0 && bytes.starts_with(GREETING) { return c.output(bytes[GREETING.len()..]) }
     if bytes.is_empty() { return }
     if c.carry.is_empty() {
-        let whole = std.bytes.utf8_safe_prefix_len(bytes, bytes.len())
-        if whole > 0 { c.put(.Output(std.text.from_utf8_lossy(bytes[..whole]))) }
-        c.carry.push_bytes(bytes[whole..])
+        let (text, held) = take_handed(bytes)
+        let whole = if held > 0 { text.len() } else { std.bytes.utf8_safe_prefix_len(text, text.len()) }
+        if whole > 0 { c.put(.Output(std.text.from_utf8_lossy(text.view_of()[..whole]))) }
+        c.carry.push_bytes(if held > 0 { bytes[bytes.len() - held..] } else { text.view_of()[whole..] })
         return
     }
     c.carry.push_bytes(bytes)

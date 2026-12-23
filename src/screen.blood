@@ -1,6 +1,19 @@
 /// A screen as plain text, for whoever cannot look at a picture of it.
 namespace reelterm
 
+/// The text in one cell, and a blank where part of a picture is.
+pub fn push_cell(mut out: str, t: vt.Terminal, row: u64, col: u64) {
+    match t.cell(row, col).content() {
+        .Scalar(vt.KITTY_PLACEHOLDER) => out.push(" ")
+        .Scalar(c) => std.text.push_scalar(mut out, c)
+        .Grapheme(_) => {
+            let text = t.grapheme_at(row, col)
+            out.push(if text.starts_with(PLACEHOLDER) { " " } else { text })
+        }
+        _ => out.push(" ")
+    }
+}
+
 /// The lines on `t`, with what `masks` hides blocked out and the blank ends of lines left off.
 pub fn screen_lines(t: vt.Terminal, masks: [bool]) -> Vec<str> {
     let lines: Vec<str> = []
@@ -13,14 +26,7 @@ pub fn screen_lines(t: vt.Terminal, masks: [bool]) -> Vec<str> {
                 line.push(if cell.width() is .Wide { "██" } else { "█" })
                 continue
             }
-            match cell.content() {
-                .Scalar(c) => std.text.push_scalar(mut line, c)
-                .Grapheme(_) => {
-                    let text = t.grapheme_at(row, col)
-                    line.push(if text.starts_with(PLACEHOLDER) { " " } else { text })
-                }
-                _ => line.push(" ")
-            }
+            push_cell(mut line, t, row, col)
         }
         lines.push(line.trim_end().clone())
     }

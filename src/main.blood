@@ -145,7 +145,7 @@ priv fn answer<T: std.Json>(json: bool, report: T, text: str) needs { std.sys.St
 }
 
 priv fn do_record(file: Option<str>, command: Option<str>, take: Option<str>, grid: Option<str>, title: str, cut: Option<str>, force: bool, json: bool) -> u8
-    needs { WinConsole, pty.PtySys, std.os.Libc, std.sys.Poll, std.sys.Tty, std.sys.Fs, std.sys.Signals, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Fault } {
+    needs { WinConsole, SharedMemory, pty.PtySys, std.os.Libc, std.sys.Poll, std.sys.Tty, std.sys.Fs, std.sys.Signals, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Fault } {
     let wanted = if file is .Some(name) { name.clone() } else { free_name() }
     let film = film_ending(wanted)
     let path = if film is .Some(ending) { "${wanted[..wanted.len() - ending.len()].clone()}.cast" } else { wanted.clone() }
@@ -415,7 +415,7 @@ priv fn do_guide(topic: Option<str>) needs { std.sys.Stdio } fails { Fault } {
 }
 
 priv fn run(args: Vec<str>) -> u8
-    needs { WinConsole, pty.PtySys, std.os.Libc, std.sys.Poll, std.sys.Tty, std.sys.Fs, std.sys.Signals, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks }
+    needs { WinConsole, SharedMemory, pty.PtySys, std.os.Libc, std.sys.Poll, std.sys.Tty, std.sys.Fs, std.sys.Signals, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks }
     fails { Fault } {
     // Someone who types only the name wants to know what it does.
     let words: Vec<str> = if args.is_empty() { ["--help"] } else { args }
@@ -444,7 +444,7 @@ priv fn run(args: Vec<str>) -> u8
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.os.Libc, pty.PtySys, WinConsole, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, WinConsole, SharedMemory, std.tasks.PoolTasks } {
         std.sys.Process.ignore_sigpipe()
         let args = std.os.args()
         run(args.clone()) catch {

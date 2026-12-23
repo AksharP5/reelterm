@@ -17,12 +17,13 @@ Package {
         Dep { name: "image", source: .Blood }
         Dep { name: "toml", source: .Blood }
     ]
-    // The Windows console, which `std` only covers in part.
+    // The Windows console, which `std` only covers in part, and shared memory by name on a Mac.
     ffi: Ffi {
         symbols: [
             "CreateFileA", "CloseHandle", "GetConsoleMode", "SetConsoleMode", "GetConsoleOutputCP", "SetConsoleOutputCP",
             "GetConsoleScreenBufferInfo", "GetNumberOfConsoleInputEvents", "ReadConsoleInputW", "FlushConsoleInputBuffer",
             "WriteFile", "PeekNamedPipe", "CreateWaitableTimerExW", "SetWaitableTimer", "WaitForMultipleObjects",
+            "shm_open",
         ]
     }
 }

@@ -30,3 +30,43 @@ test "an image asked for at an impossible size is left out" {
     assert spots.len() == 1
     let _ = Picture.new(t, spots[0], 12, 28, .Rgb)
 }
+
+/// Two rows of six by six pixels, red over green, in the cells of a font of that size.
+priv const SIXEL: str = "\x1bP0;1q#1;2;100;0;0#2;2;0;100;0#1!6~-#2!6~\x1b\\"
+
+test "a sixel picture takes up its cells, scrolls with them, and goes when it is printed over" {
+    let reel = Reel { cols: 10, rows: 4, cell: .Some((6, 6)), events: [
+        // Arrives in three pieces, one of them split inside its first escape.
+        Event { at: 0, what: .Output("\x1b[31ma\r\nb\r\nc\r\n \x1b") }
+        Event { at: 1, what: .Output(SIXEL[1..12].clone()) }
+        Event { at: 2, what: .Output(SIXEL[12..].clone()) }
+        Event { at: 3, what: .Output("x") }
+    ] }
+    reel.gather()
+    let t = reel.terminal()
+    for i in 0..3u64 { reel.events[i].what.play(mut t) }
+    let spots = placed(t)
+    assert spots.len() == 1
+    // It needed one row more than there was.
+    assert spots[0].area == Area { left: 1, top: 2, right: 2, bottom: 4 }
+    let shown = Picture.new(t, spots[0], 6, 6, .Rgb)
+    assert shown.w == 6 && shown.h == 12
+    assert shown.planes[0] == 255 && shown.planes[6 * 11] == 0 && shown.planes[6 * 12 + 6 * 11] == 255
+    // Text goes on at its last row, in the color it had.
+    reel.events[3].what.play(mut t)
+    assert placed(t)[0].area.bottom == 3
+    assert screen_text(screen_lines(t, [])) == "b\nc\n\n x"
+    assert t.style_at(3, 1).fg() == .Indexed(1)
+}
+
+test "an animation keeps its own time" {
+    let t = Reel { cols: 20, rows: 5, events: [] }.terminal()
+    t.feed_str("\x1b_Ga=T,i=5,f=24,s=1,v=1,q=2;AAAA\x1b\\\x1b_Ga=f,i=5,f=24,s=1,v=1,z=100,q=2;////\x1b\\\x1b_Ga=a,i=5,r=1,z=50,s=3,v=1,q=2\x1b\\")
+    let playing: Vec<Playing> = []
+    let seen: Vec<u8> = []
+    for ms in [0u64, 40, 60, 140, 160, 210] {
+        animate(mut t, mut playing, ms * MILLI)
+        seen.push(Picture.new(t, placed(t)[0], 12, 28, .Rgb).planes[0])
+    }
+    assert seen == [0, 0, 255, 255, 0, 255]
+}

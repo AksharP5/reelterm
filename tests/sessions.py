@@ -4,7 +4,7 @@ the terminal comes back as it was, everything they do gets through, and secrets 
 
     tests/sessions.py path/to/reelterm
 """
-import fcntl, hashlib, json, os, pty, select, signal, struct, subprocess, sys, tempfile, termios, time, tty
+import base64, fcntl, hashlib, json, os, pty, re, select, signal, struct, subprocess, sys, tempfile, termios, time, tty, zlib
 
 REELTERM = os.path.abspath(sys.argv[1])
 work = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
@@ -217,6 +217,39 @@ def alone(*argv):
     """Runs with no terminal anywhere, as a coding agent or CI does."""
     done = subprocess.run([REELTERM, *argv, "--json"], stdin=subprocess.DEVNULL, capture_output=True, text=True, start_new_session=True, timeout=30)
     return done.returncode, json.loads(done.stdout)
+
+
+def test_pictures_by_name():
+    """A terminal deletes a picture once it has read it, so the recording has to hold a copy. A name
+    that a program was tricked into printing must not bring in anything else."""
+    with open("show.py", "w") as f:
+        f.write("""
+import base64, sys
+from multiprocessing import shared_memory
+def show(keys, name): print(f"\\x1b_Ga=T,{keys},q=2;{base64.b64encode(name.encode()).decode()}\\x1b\\\\", end="", flush=True)
+memory = shared_memory.SharedMemory(create=True, size=1200)
+memory.buf[:1200] = b"\\1\\2\\3" * 400
+show("f=24,s=20,v=20,t=s,S=1200", "/" + memory.name)
+show("f=24,s=20,v=20,t=t", sys.argv[1])
+show("f=24,s=4,v=4,S=48,t=f", sys.argv[2])
+show("f=100,t=f", sys.argv[2])
+input()
+memory.close()
+memory.unlink()
+""")
+    picture = os.path.abspath("tty-graphics-protocol-1")
+    with open(picture, "wb") as f:
+        f.write(b"\4\5\6" * 400)
+    with open("private", "w") as f:
+        f.write("kept out " * 50)
+    t = Terminal(REELTERM, "record", "names.cast", "-c", f"{sys.executable} show.py {picture} {os.path.abspath('private')}")
+    t.wait_for("f=100,t=f")
+    os.remove(picture)
+    t.send("\r")
+    assert t.finish() == 0
+    shown = re.findall(r"\x1b_G([^;]*);([^\x1b]*)", output("names.cast"))
+    assert [zlib.decompress(base64.b64decode(data)) for keys, data in shown if "o=z" in keys] == [b"\1\2\3" * 400, b"\4\5\6" * 400], shown
+    assert len(shown) == 4 and all("t=f" in keys for keys, _ in shown[2:]), shown
 
 
 def test_without_a_terminal():
