@@ -90,12 +90,28 @@ pub fn Reel.tighten(mut r: Reel, idle: u64, speed: f64) {
     let was: u64 = 0
     let now: u64 = 0
     for e in mut r.events {
-        // However long the shell took to start, the film opens on its prompt.
-        let longest = if was == 0 { std.num.min(idle, 100 * MILLI) } else { idle }
-        now += std.num.min(e.at.saturating_sub(was), longest)
+        now += std.num.min(e.at.saturating_sub(was), idle)
         was = e.at
         e.at = (now.to_f64() / speed).to_u64()
     }
+}
+
+/// How long a program may take to finish drawing its first screen, and to get on with it.
+priv const FIRST_SCREEN: u64 = 200 * MILLI
+priv const BETWEEN_WRITES: u64 = 30 * MILLI
+
+/// When the shell or program had its first screen up, so that a film can open on that.
+pub fn Reel.opens(r: Reel) -> u64 {
+    let t = r.terminal()
+    let first: Option<u64> = .None
+    let last: u64 = 0
+    for e in r.events {
+        if first is .Some(at) && (e.at > last + BETWEEN_WRITES || e.at > at + FIRST_SCREEN) { break }
+        e.what.play(mut t)
+        if first is .None && !is_empty(t) { first = .Some(e.at) }
+        last = e.at
+    }
+    if first.is_some() { last } else { 0 }
 }
 
 /// The last two lines with anything on them.
