@@ -175,6 +175,9 @@ priv fn do_record(file: Option<str>, command: Option<str>, take: Option<str>, gr
     let film = film_ending(wanted)
     let path = if film is .Some(ending) { "${wanted[..wanted.len() - ending.len()].clone()}.cast" } else { wanted.clone() }
     // A session is too much to lose to something that could have been checked before it.
+    for made in [path.clone(), wanted.clone()] {
+        if !force && (std.sys.Fs.exists(made) ?? true) { fail Fault { msg: "$made exists; pass --force to replace it" } }
+    }
     if film is .Some(ending) && ending != ".y4m" { let _ = find_encoder(wanted)? }
     if cut is .Some(c) {
         if film is .None { fail Fault { msg: "--cut is for filming; give the film's name too, such as reel.mp4" } }
@@ -183,9 +186,6 @@ priv fn do_record(file: Option<str>, command: Option<str>, take: Option<str>, gr
     if command.is_some() && take.is_some() { fail Fault { msg: "give either a command or a take" } }
     if grid.is_some() && command.is_none() {
         fail Fault { msg: if take.is_some() { "a take says its own size, in a line such as: size 90x26" } else { "--grid is for a command given with -c; a shell has the size of your terminal" } }
-    }
-    for made in [path.clone(), wanted.clone()] {
-        if !force && (std.sys.Fs.exists(made) ?? true) { fail Fault { msg: "$made exists; pass --force to replace it" } }
     }
     let status: Option<u64> = .None
     if take is .Some(script) {
