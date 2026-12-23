@@ -62,7 +62,7 @@ reelterm render demo.cast -o demo.mp4 --json
 ```
 
 - For a README on GitHub: `-o demo.gif`, and keep the session under 20 seconds. In a GIF the camera stays still unless you pass `--zoom 1.6`, because every move makes the file many times larger. Shots in a cut do the same.
-- For a social post: `--size square` or `--size vertical`, with `--sound`.
+- For a social post: `--size square` or `--size vertical`, with `--sound`. A tall film of a wide terminal is mostly background. For one that fills the picture, record again at up to `size 46x36`.
 - To hide a name or host the built-in rules can't know: `--redact REGEX`.
 - `reelterm render --help` lists the rest. For looks that change partway, or a camera you place yourself, keep the settings in a cut file: `reelterm guide cuts`.
 

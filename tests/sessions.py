@@ -291,6 +291,10 @@ while True:
         f.write("\nkey j until > nope\n")
     code, told = alone("record", "--force", "menu.cast", "--take", "menu.take")
     assert code == 1 and "line 7" in told["error"] and "> mail" in told["error"], told
+    with open("menu.take", "w") as f:
+        f.write("\n".join(lines[:3] + ["key down until > api"]))
+    code, told = alone("record", "--force", "menu.cast", "--take", "menu.take")
+    assert code == 1 and "pressing down does nothing" in told["error"], told
 
 
 def test_live():

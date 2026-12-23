@@ -307,6 +307,7 @@ pub fn Session.step(mut w: Session, line: Order) needs { SharedMemory, pty.PtySy
             .Seek { key, bytes, pattern, text } => {
                 let until = std.perf.now_ns() + w.patience
                 let pressed: u64 = 0
+                let worked = false
                 while !w.live.ended && !w.live.interrupted() && !w.live.shows(pattern) {
                     // At the end of a list, one more press changes nothing.
                     let before = w.live.term.format_vt(0)
@@ -315,9 +316,10 @@ pub fn Session.step(mut w: Session, line: Order) needs { SharedMemory, pty.PtySy
                     w.live.listen(mut w.child, SECOND) { term => term.format_vt(0) != before }?
                     w.live.settle(mut w.child, 40 * MILLI, SECOND)?
                     let moved = w.live.term.format_vt(0) != before
+                    worked = worked || moved
                     if (moved || pressed < 3) && std.perf.now_ns() < until { continue }
                     if w.live.shows(pattern) { break }
-                    fail w.stuck(line.number, "'$text' did not appear after pressing $key $pressed times")
+                    fail w.stuck(line.number, if worked { "'$text' did not appear after pressing $key $pressed times" } else { "pressing $key does nothing here, and '$text' is not on the screen" })
                 }
             }
             .Wait(span) => w.live.listen(mut w.child, span) { _ => false }?
