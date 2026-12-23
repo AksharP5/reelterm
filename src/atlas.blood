@@ -198,14 +198,15 @@ priv fn Atlas.raster(mut a: Atlas, face: Face, pick: Pick, glyphs: [(u64, f32, f
     let key = glyphs[0].0 | (pick.font << 16) | (if pick.embolden { 1u64 << 32 } else { 0 }) | (if pick.slant { 1u64 << 33 } else { 0 }) | (cells << 34)
     if glyphs.len() == 1 && a.glyphs.lookup(key) is .Some(i) { return i }
     let room = (a.cell_w * cells).to_f32()
-    let id = if font.picture(glyphs[0].0) is .Some(picture) { a.keep_picture(picture, room) } else {
+    let id = if font.picture(glyphs[0].0, std.num.max(a.cell_w * cells, a.cell_h)) is .Some(picture) { a.keep_picture(picture, room) } else {
         let scale = a.scale / font.units
         let dx: f32 = 0.0
         if pick.font >= 4 {
             // A fallback has its own proportions: shrink it to the cell if it is too wide, and center it.
-            let width = font.advance(glyphs[0].0) * scale
-            if width > room { scale = scale * room / width }
-            dx = (room - font.advance(glyphs[0].0) * scale) / 2.0
+            let last = glyphs[glyphs.len() - 1]
+            let long = std.f32.max(font.advance(glyphs[0].0), if last.1 > 0.0 { last.1 + font.advance(last.0) } else { 0.0 })
+            scale = std.f32.min(scale, room / long)
+            dx = (room - long * scale) / 2.0
         }
         let shear = if pick.slant { SLANT } else { 0.0 }
         let embolden = if pick.embolden { STROKE * a.scale } else { 0.0 }

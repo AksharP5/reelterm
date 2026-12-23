@@ -140,7 +140,7 @@ Recordings are [asciicast](https://docs.asciinema.org/manual/asciicast/v2/) file
 
 ## Limitations
 
-- Emoji come from a color font on your system, such as Noto Color Emoji. Where the only one is in the newer COLR format, they are drawn in one color.
+- Emoji come from a color font on your system: Segoe UI Emoji on Windows, Apple Color Emoji on macOS, and usually Noto Color Emoji on Linux.
 - Scripts that join or reorder letters, such as Arabic and Devanagari, are drawn letter by letter.
 - Redaction is pattern matching. It misses secrets that look like ordinary words. [Watch the film before you share it.](docs/privacy.md)
 - FFmpeg writes the compressed formats. Without it you get PNG and Y4M. If yours has no H.264 encoder, as on Fedora, an `.mp4` holds AV1.
