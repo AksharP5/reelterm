@@ -12,6 +12,8 @@ pub struct Filmed {
     /// Nothing for `.y4m`, which FFmpeg has no part in.
     pub encoder: Option<str>
     pub secrets_hidden: u64
+    /// Characters that show as boxes, because no font here has them.
+    pub missing_characters: str
     pub took: f64
 }
 
@@ -32,6 +34,7 @@ pub struct Pictured {
     pub width: u64
     pub height: u64
     pub secrets_hidden: u64
+    pub missing_characters: str
 }
 
 @derive(std.Json)

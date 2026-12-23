@@ -258,6 +258,9 @@ def test_without_a_terminal():
     assert "13 61\r\n256" in output("alone.cast")
     code, told = alone("screen", "alone.cast")
     assert code == 0 and told["lines"][:2] == ["13 61", "256"]
+    code, told = alone("record", "boxes.cast", "-c", "printf '\\315\\270'")
+    code, told = alone("still", "boxes.cast", "--size", "320x180")
+    assert code == 0 and told["missing_characters"] == "\u0378", told
     code, told = alone("record", "nobody.cast")
     assert code == 1 and "--take" in told["error"]
 

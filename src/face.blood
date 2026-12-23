@@ -91,7 +91,8 @@ priv fn fonts_with(cp: u32) -> Vec<Found> needs { std.sys.Env, std.sys.Fs, std.s
 
 /// Adds installed fonts for characters the recording prints and the face lacks. Each lookup costs
 /// a process, so it stops after a handful: past that the text is not missing a font, it is noise.
-pub fn Face.cover(mut f: Face, reel: Reel) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+/// Adds to `missing` the characters that no installed font has.
+pub fn Face.cover(mut f: Face, reel: Reel, mut missing: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     let seen: Set<u32> = Set.new()
     let tried: Set<u32> = Set.new()
     let misses: u64 = 0
@@ -121,7 +122,11 @@ pub fn Face.cover(mut f: Face, reel: Reel) needs { std.sys.Env, std.sys.Fs, std.
                 if joins || !covered && spare is .None { spare = .Some(font) }
                 if joins { break }
             }
-            if spare is .Some(font) { f.fallbacks.push(font) } else if !covered { misses += 1 }
+            if spare is .Some(font) { f.fallbacks.push(font) } else if !covered {
+                misses += 1
+                let letter = std.text.from_scalar(wanted)
+                if !missing.contains(letter) { missing.push(letter) }
+            }
         }
     }
 }
