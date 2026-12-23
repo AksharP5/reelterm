@@ -29,9 +29,10 @@ The typing has a human rhythm, and the same take always has the same one.
 | `env NAME=value` | Adds a variable. |
 | `run cargo test` | Types a line and presses enter. |
 | `type git st` | Types without pressing enter. |
-| `key tab` | Presses a key: `enter`, `tab`, `esc`, `up`, `pagedown`, `ctrl-c`, `alt-b` and so on. `key down 3` repeats it. |
+| `key tab` | Presses a key: `enter`, `tab`, `esc`, `up`, `pagedown`, `ctrl-c`, `alt-b`, or any character. `key down 3` repeats it. |
+| `key down until > api` | Presses a key until this pattern is in a line on screen, for a list whose order you don't know. It doesn't press if the pattern is already there, and fails if pressing changes nothing. |
 | `wait 1.5` | Waits, in seconds. |
-| `until 12 passed` | Waits until this pattern appears in what was printed since the last key. If it doesn't come within 60 seconds, the take fails and prints the screen. |
+| `until 12 passed` | Waits until this pattern, a regular expression, is in a line of the screen that changed since the last key. If it doesn't come within 60 seconds, the take fails and prints the screen. |
 | `patience 300` | Lets each `until` from here on wait this many seconds. |
 | `mark fixed` | Names this moment, for [cuts](cuts.md) and `--from`. |
 | `pace 1.4` | Types this much faster from here on. |

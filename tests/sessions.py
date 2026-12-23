@@ -269,6 +269,30 @@ def test_failed_take_shows_the_screen():
     assert code == 1 and "line 4" in told["error"] and " 42" in told["error"] and "ghp_aa" not in told["error"], told
 
 
+def test_key_until():
+    with open("menu.py", "w") as f:
+        f.write("""
+import sys, tty
+tty.setraw(0)
+at, names = 1, ["web", "cron", "api", "mail"]
+while True:
+    print("\\x1b[H" + "".join(f"{'>' if i == at else ' '} {name}\\r\\n" for i, name in enumerate(names)), end="", flush=True)
+    key = sys.stdin.read(1)
+    if key == "q": break
+    at = min(at + 1, len(names) - 1) if key == "j" else at
+""")
+    lines = ["size 60x8", f"shell {sys.executable} menu.py", "until web", "key j until > cron", "mark first", "key j until > api"]
+    with open("menu.take", "w") as f:
+        f.write("\n".join(lines))
+    code, told = alone("record", "menu.cast", "--take", "menu.take")
+    assert code == 0, told
+    assert "> cron" in alone("screen", "menu.cast", "--at", "first")[1]["lines"] and "> api" in alone("screen", "menu.cast")[1]["lines"]
+    with open("menu.take", "a") as f:
+        f.write("\nkey j until > nope\n")
+    code, told = alone("record", "--force", "menu.cast", "--take", "menu.take")
+    assert code == 1 and "line 7" in told["error"] and "> mail" in told["error"], told
+
+
 tests = [value for name, value in list(globals().items()) if name.startswith("test_")]
 for test in tests:
     test()
