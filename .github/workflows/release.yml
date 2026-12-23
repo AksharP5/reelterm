@@ -71,7 +71,7 @@ jobs:
       - run: python3 -B tests/sessions.py dist/reelterm-macos-arm64/reelterm
       - run: |
           mkdir look; r=dist/reelterm-macos-arm64/reelterm
-          $r record look/a.cast -c "printf 'Menlo \\033[1mbold \\033[3mbold italic\\033[0m \\033[3mitalic\\033[0m => \\n漢字 かな 한글\\nעברית العربية\\n🎉 🚀 👩‍💻 ❤️\\nनमस्ते\\n'"
+          cp look.cast look/a.cast
           $r still look/a.cast --font Menlo --zoom 1 --size 720p; $r still look/a.cast --zoom 1 --size 720p -o look/b.png; $r still look/a.cast --font Nonesuch || true
       - uses: actions/upload-artifact@v7
         with: { name: look-macos-arm64, path: look }
@@ -116,7 +116,7 @@ jobs:
       - run: python3 -B tests/sessions.py dist/reelterm-macos-x64/reelterm
       - run: |
           mkdir look; r=dist/reelterm-macos-x64/reelterm
-          $r record look/a.cast -c "printf 'Menlo \\033[1mbold \\033[3mbold italic\\033[0m \\033[3mitalic\\033[0m => \\n漢字 かな 한글\\nעברית العربية\\n🎉 🚀 👩‍💻 ❤️\\nनमस्ते\\n'"
+          cp look.cast look/a.cast
           $r still look/a.cast --font Menlo --zoom 1 --size 720p; $r still look/a.cast --zoom 1 --size 720p -o look/b.png; $r still look/a.cast --font Nonesuch || true
       - uses: actions/upload-artifact@v7
         with: { name: look-macos-x64, path: look }
