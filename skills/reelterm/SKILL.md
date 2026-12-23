@@ -17,7 +17,7 @@ Every command works without a terminal. Add `--json` for one JSON object on stan
 reelterm record tests.cast -c 'cargo test' --grid 90x26 --force --json
 ```
 
-`status` in the answer, and the exit status, are the command's own. Nobody is at the keys, so a command that waits for one never ends. The film shows only what the command prints; to show it being typed, `run` it in a take.
+`sh` runs the command, or on Windows `cmd`. For PowerShell, name it: `-c 'powershell -Command Get-ChildItem'`. `status` in the answer, and the exit status, are the command's own. Nobody is at the keys, so a command that waits for one never ends. The film shows only what the command prints; to show it being typed, `run` it in a take.
 
 **Anything with typing in it** (a shell session, vim, a TUI): write a take, a script of keys with real programs behind it.
 

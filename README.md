@@ -112,7 +112,7 @@ All six are the same moment of the same recording. A theme is 21 colors, and [yo
 
 | Command | What it does |
 |---|---|
-| `record [FILE]` | Records your shell (PowerShell on Windows). With a film's name, films it too. `-c 'cargo test'` records one command and passes on its exit status, with or without a terminal. `--take FILE` performs a [script](docs/takes.md) instead of recording you. |
+| `record [FILE]` | Records your shell (PowerShell on Windows). With a film's name, films it too. `-c 'cargo test'` records one command, run by `sh` or on Windows by `cmd`, and passes on its exit status, with or without a terminal. `--take FILE` performs a [script](docs/takes.md) instead of recording you. |
 | `render FILE` | Makes an `.mp4`, `.webm`, `.mov`, `.mkv`, `.gif` or `.y4m`. `-o -` writes raw frames to a pipe. |
 | `still FILE` | Saves one moment as a PNG, or several in one with `--sheet 12`. |
 | `screen FILE` | Prints what one moment shows, as text. |
