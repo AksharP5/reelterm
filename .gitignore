@@ -2,3 +2,4 @@
 /reelterm
 *.y4m
 __pycache__/
+/dist/

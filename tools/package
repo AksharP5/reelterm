@@ -1,0 +1,20 @@
+#!/bin/sh
+# Builds the archive a release offers for this machine, in dist/. The build runs on any CPU of its
+# kind, and on Linux with any glibc from the one it is built against.
+set -eu
+cd "$(dirname "$0")/.."
+case "$(uname -s) $(uname -m)" in
+  'Linux x86_64') name=reelterm-linux-x64 ;;
+  'Linux aarch64') name=reelterm-linux-arm64 ;;
+  'Darwin arm64') name=reelterm-macos-arm64 ;;
+  *) echo "package: no release is built for $(uname -s) $(uname -m)" >&2; exit 1 ;;
+esac
+out=dist/$name
+rm -rf "$out"
+mkdir -p "$out/completions" "$out/licenses"
+BLOOD_CPU=generic blood build reelterm.main -o "$out/reelterm"
+for shell in bash zsh fish; do "$out/reelterm" --completions $shell > "$out/completions/reelterm.$shell"; done
+cp LICENSE README.md "$out"
+cp fonts/*-OFL.txt "$out/licenses"
+tar -czf "$out.tar.gz" -C dist "$name"
+echo "$out.tar.gz"
