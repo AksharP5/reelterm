@@ -45,6 +45,14 @@ test "a short password hides only after its label, and ordinary words stay reada
     assert screen.contains("password=####") && screen.contains("the sky is blue") && screen.contains("token count: 12")
 }
 
+test "code about secrets stays readable" {
+    let text = "send(token: string, id: string)\r\nsecret=correcthorse\r\ncorrecthorse staple"
+    let reel = Reel { cols: 40, rows: 3, events: [Event { at: 0, what: .Output(text) }] }
+    let screen = veiled(reel, [])?[0].clone()
+    assert screen.contains("send(token: string, id: string)")
+    assert screen.contains("secret=############") && screen.contains("correcthorse staple")
+}
+
 test "every place a rule matches is hidden, however short the match" {
     let reel = Reel { cols: 40, rows: 6, events: [Event { at: 0, what: .Output("ada pushed\r\npassword=blue\r\nroot token: blue\r\nsecret=hunter\r\nsecret=hunter-two\r\nok") }] }
     let screen = veiled(reel, ["\\bada\\b"])?[0].clone()
@@ -57,6 +65,29 @@ test "a private key and a custom pattern are hidden" {
     let reel = Reel { cols: 60, rows: 6, events: [Event { at: 0, what: .Output(text) }] }
     let screen = veiled(reel, ["[a-z0-9-]+\\.internal"])?[0].clone()
     assert !screen.contains("b3Bl") && !screen.contains("QyNT") && screen.contains("host ############# up")
+}
+
+test "credentials of all kinds are hidden, and what looks like them is not" {
+    // In two parts, so that no scanner takes this file for a leak.
+    let shown: Vec<str> = [
+        "xo${"xb-1234567890-abcdefghij"}"
+        "hf${"_AbCdEfGhIjKlMnOpQrStUv"}"
+        "SG${".aBcDeFgHiJkLmNoPqRsT.uVwXyZ0123456789aBcDeF"}"
+        "mysql --password hunter2-blue"
+        "\"password\": \"my dog has fleas\""
+        "https://x7Kq2Lm9Pz4Rt6Vw@git.example/a"
+        "https://ada:lovelace1815@git.example/a"
+        "Authorization: Basic YWRhOmxvdmVsYWNl"
+    ]
+    for line in shown {
+        let screen = veiled(Reel { cols: 100, rows: 1, events: [Event { at: 0, what: .Output(line.clone()) }] }, [])?[0].clone()
+        for part in ["xb-", "AbCd", "aBcD", "hunter2", "dog", "fleas", "x7Kq", "lovelace", "YWRh"] { assert !screen.contains(part) }
+        assert screen.contains("#")
+    }
+    for line in ["tokens: 1234 in, 56 out", "git clone git@github.com:a/b", "a basic understanding", "sketch_of_a_long_function_name", "--token-file path/to/file", "password: "] {
+        let screen = veiled(Reel { cols: 100, rows: 1, events: [Event { at: 0, what: .Output(line.clone()) }] }, [])?[0].clone()
+        assert !screen.contains("#")
+    }
 }
 
 /// Everything on screen at `until`: characters, colors and the cursor.
