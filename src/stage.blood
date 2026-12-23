@@ -275,15 +275,30 @@ priv fn Stage.paint_title(mut s: Stage, top: u64) {
     }
 }
 
-priv fn Stage.color(s: Stage, c: vt.Color, default: Ink) -> Ink {
+priv fn Stage.color(s: Stage, c: vt.Color, default: Rgb) -> Rgb {
     match c {
         .Default => default
         .Indexed(i) => {
             let v = s.palette.get(.Palette(i))
-            s.ink(Rgb { r: v.r, g: v.g, b: v.b })
+            Rgb { r: v.r, g: v.g, b: v.b }
         }
-        .Rgb { r, g, b } => s.ink(Rgb { r, g, b })
+        .Rgb { r, g, b } => Rgb { r, g, b }
     }
+}
+
+/// Whether the theme decides what `c` looks like.
+priv fn themed(c: vt.Color) -> bool {
+    match c {
+        .Default => true
+        .Indexed(i) => i < 16
+        .Rgb { .. } => false
+    }
+}
+
+/// Whether `c` is part of a drawing, where a faint color is a shade and not hard to read: lines, blocks,
+/// braille dots, and the arrows and corners of status lines.
+priv fn is_drawn(c: u32) -> bool {
+    c >= 0x2500 && c < 0x25a0 || c >= 0x2800 && c < 0x2900 || c >= 0xe0b0 && c < 0xe0d8 || c >= 0x1fb00 && c < 0x1fc00
 }
 
 priv fn halfway(a: Ink, b: Ink) -> Ink {
@@ -297,16 +312,19 @@ priv fn Stage.dress_cell(mut s: Stage, t: vt.Terminal, row: u64, col: u64, maske
     let cell = t.cell(row, col)
     let style = vt.resolve_cell_style(cell, t.style_at(row, col))
     let p = base
-    p.fg = s.color(style.fg(), base.fg)
-    p.bg = s.color(style.bg(), base.bg)
     let reversed = style.has_attr(ui.tokens.ATTR_REVERSE) != t.modes().reverse_video
-    if reversed {
-        let fg = p.fg
-        p.fg = p.bg
-        p.bg = fg
-    }
+    if style.fg() != .Default || style.bg() != .Default {
+        let fg = s.color(style.fg(), s.look.theme.foreground)
+        let bg = s.color(style.bg(), s.look.theme.background)
+        if reversed { std.mem.swap(mut fg, mut bg) }
+        let drawn = if cell.content() is .Scalar(c) { is_drawn(c) } else { false }
+        // Two exact colors were chosen for each other, and the same one twice to hide something.
+        if (themed(style.fg()) || themed(style.bg())) && style.fg() != style.bg() && !drawn { fg = fg.legible(bg) }
+        p.fg = s.ink(fg)
+        p.bg = s.ink(bg)
+    } else if reversed { std.mem.swap(mut p.fg, mut p.bg) }
     if style.has_attr(ui.tokens.ATTR_DIM) { p.fg = halfway(p.fg, p.bg) }
-    p.line = s.color(style.underline_color(), p.fg)
+    p.line = if style.underline_color() is .Default { p.fg } else { s.ink(s.color(style.underline_color(), s.look.theme.foreground)) }
     p.underline = style.underline()
     p.strike = style.has_attr(ui.tokens.ATTR_STRIKE)
     p.wide = cell.width() is .Wide

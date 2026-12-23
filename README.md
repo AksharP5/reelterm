@@ -115,7 +115,7 @@ npx skills add AksharP5/reelterm
 </tr>
 </table>
 
-All six are the same moment of the same recording. A theme is 21 colors, and [yours can be a file](docs/cuts.md#themes). Programs that print exact RGB colors keep them, so record with 16-color output if you plan to change themes.
+All six are the same moment of the same recording. A theme is 21 colors, and [yours can be a file](docs/cuts.md#themes). Programs that print exact RGB colors keep them, except where the theme would make text hard to read. Record with 16-color output if you want everything to change with the theme.
 
 ## Commands
 
