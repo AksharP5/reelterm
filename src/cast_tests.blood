@@ -81,3 +81,15 @@ test "a film ends on the last thing there was to see, not on the empty screen a 
     colored.drop_goodbye()
     assert colored.duration() == 2
 }
+
+test "a film opens on the first whole screen, and what follows keeps its time" {
+    let reel = Reel { cols: 20, rows: 5, events: [
+        Event { at: 300 * MILLI, what: .Output("\x1b[?1049h") }
+        Event { at: 900 * MILLI, what: .Output("files") }
+        Event { at: 910 * MILLI, what: .Output("\x1b[5;1Hready") }
+        Event { at: 1500 * MILLI, what: .Output("!") }
+    ] }
+    reel.trim(reel.opens(), reel.duration())
+    reel.tighten(SECOND, 1.0)
+    assert [e.at for e in reel.events] == [0, 0, 0, 590 * MILLI]
+}

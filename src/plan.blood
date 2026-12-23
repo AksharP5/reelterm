@@ -67,9 +67,11 @@ pub fn load_part(path: str, s: Settings, cut: Cut) -> Reel needs { std.sys.Fs } 
     let reel = load(path)?
     if reel.events.is_empty() { fail Fault { msg: "$path has nothing in it" } }
     reel.drop_goodbye()
-    let from = if s.from is .Some(when) { Moment.parse(when).find(reel)? } else if cut.from is .Some(m) { m.find(reel)? } else { 0u64 }
-    let to = if s.to is .Some(when) { Moment.parse(when).find(reel)? } else if cut.to is .Some(m) { m.find(reel)? } else { reel.duration() }
-    if from >= to && to > 0 { fail Fault { msg: "nothing is left between from and to" } }
+    let start: Option<Moment> = if s.from is .Some(when) { .Some(Moment.parse(when)) } else { cut.from.clone() }
+    let stop: Option<Moment> = if s.to is .Some(when) { .Some(Moment.parse(when)) } else { cut.to.clone() }
+    let to = if stop is .Some(m) { m.find(reel)? } else { reel.duration() }
+    let from = if start is .Some(m) { m.find(reel)? } else { std.num.min(reel.opens(), to) }
+    if start.is_some() && from >= to { fail Fault { msg: "nothing is left between from and to" } }
     reel.trim(from, to)
     reel.tighten(seconds_to_ns(idle), speed)
     reel
