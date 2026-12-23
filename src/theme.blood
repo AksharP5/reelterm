@@ -125,6 +125,13 @@ pub fn Rgb.ink(c: Rgb, space: Space) -> Ink {
 }
 
 /// `t` of the way from `a` to `b`.
+pub fn Ink.mix(a: Ink, b: Ink, t: f32) -> Ink {
+    let out = a
+    for p in 0..3u64 { out.planes[p] = (std.f32.lerp(a.planes[p].to_f32(), b.planes[p].to_f32(), t) + 0.5).to_u8() }
+    out
+}
+
+/// `t` of the way from `a` to `b`.
 pub fn Rgb.mix(a: Rgb, b: Rgb, t: f32) -> Rgb {
     Rgb {
         r: (std.f32.lerp(a.r.to_f32(), b.r.to_f32(), t) + 0.5).to_u8()

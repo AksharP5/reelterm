@@ -46,6 +46,8 @@ pub struct Stage {
     pub grid_x: u64
     pub grid_y: u64
     priv look: Look
+    /// The color of the window around the grid.
+    priv body: Ink
     priv palette: vt.Palette
     priv cells: Vec<Paint>
     /// The row being looked at: its cells, and the single characters in them with their style.
@@ -107,6 +109,7 @@ pub fn Stage.new(move look: Look, space: Space, frame_w: u64, frame_h: u64, clos
         grid_x: 0
         grid_y: 0
         palette
+        body: theme.background.ink(space)
         look: move look
         cells: []
         fresh: []
@@ -142,7 +145,7 @@ priv fn Stage.dress(mut s: Stage, cols: u64, rows: u64) needs { std.tasks.Tasks 
     s.rows = rows
     let (win_x, win_y, win_w, win_h) = s.place(cols, rows)
     let size = s.atlas.cell_w.to_f32() / s.look.face.cell_shape().0
-    s.cells = Vec.filled(cols * rows, s.blank())
+    s.cells = Vec.filled(cols * rows, Paint { bg: s.body, ..s.blank() })
     s.keys = Vec.filled(rows, vt.RowKey.new(vt.RowId.new(0), vt.RowGen.new(0)))
     s.stale = Vec.filled(rows, true)
     s.line = Vec.filled(cols, 0)
@@ -158,8 +161,6 @@ priv fn Stage.dress(mut s: Stage, cols: u64, rows: u64) needs { std.tasks.Tasks 
     let blur = size * 1.6
     let shadow_x = shadow_profile(s.width, win_x, win_w, blur)
     let shadow_y = shadow_profile(s.height, win_y + (size * 0.7).to_u64(), win_h, blur)
-    let body = theme.background
-    let edge = theme.background.mix(theme.foreground, 0.16)
     let radius = size * RADIUS
     let rim = std.f32.max(size / 18.0, 1.0)
     let w = s.width
@@ -167,8 +168,8 @@ priv fn Stage.dress(mut s: Stage, cols: u64, rows: u64) needs { std.tasks.Tasks 
     let a = from.ink(s.space)
     let b = to.ink(s.space)
     let dark = Rgb { r: 0, g: 0, b: 0 }.ink(s.space)
-    let fill = body.ink(s.space)
-    let line = edge.ink(s.space)
+    let fill = s.body
+    let line = fill.mix(s.ink(theme.foreground), 0.16)
     std.tasks.par_for_chunks_mut(mut s.planes, w) { index, mut row =>
         let p = index / h
         let y = index % h
@@ -236,6 +237,22 @@ priv fn shadow_profile(n: u64, start: u64, len: u64, blur: f32) -> Vec<f32> {
 priv fn Stage.blank(s: Stage) -> Paint {
     let fg = s.ink(s.look.theme.foreground)
     Paint { glyph: 0, wide: false, masked: false, underline: .None, strike: false, cursor: .None, fg, bg: s.ink(s.look.theme.background), line: fg }
+}
+
+/// The color a program gives both sides of the screen, if it does. The window then takes it too, as
+/// a frame of another color around an editor looks like a mistake.
+priv fn Stage.surround(s: Stage) -> Ink {
+    let sides: Vec<Ink> = [s.cells[row * s.cols].bg for row in 0..s.rows]
+    for row in 1..=s.rows { sides.push(s.cells[row * s.cols - 1].bg) }
+    let most = sides[0]
+    let ahead: u64 = 0
+    for side in sides {
+        if ahead == 0 { most = side }
+        if side == most { ahead += 1 } else { ahead -= 1 }
+    }
+    let count: u64 = 0
+    for side in sides { if side == most { count += 1 } }
+    if count * 4 >= sides.len() * 3 { most } else { s.ink(s.look.theme.background) }
 }
 
 /// Centers the title in the window's top margin, dimmed so it never competes with the session.
@@ -486,6 +503,12 @@ pub fn Stage.show(mut s: Stage, t: vt.Terminal, masks: [bool], hold: bool) needs
             first = std.num.min(first, row)
             last = row + 1
         }
+    }
+    let body = s.surround()
+    if body != s.body {
+        s.body = body
+        s.dress(s.cols, s.rows)
+        return s.show(t, masks, hold)
     }
     let hung = s.hang(t)
     first = std.num.min(first, hung.0)

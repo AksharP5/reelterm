@@ -39,3 +39,25 @@ test "a frame is the same whether or not the ones before it were drawn" {
         }
     }
 }
+
+test "the window takes the background of the program that fills it, and gives it back" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let stage = Stage.new(Look { theme: load_theme("ember")?, face: load_face("plex")?, title: "" }, .Rgb, 640, 360, 1.0, 20, 5)
+        let t = vt.Terminal.new(5, 20)
+        t.feed_str("$ ls")
+        stage.show(t, [], false)
+        let margin = (stage.grid_y - 3) * stage.width + stage.grid_x
+        let was = stage.planes[margin]
+        // An editor with a status line of its own color.
+        t.feed_str("\x1b[?1049h\x1b[48;2;200;0;0m\x1b[2J\x1b[5;1H\x1b[42m\x1b[2K")
+        stage.show(t, [], false)
+        assert stage.planes[margin] == 200
+        t.feed_str("\x1b[0m\x1b[?1049l")
+        stage.show(t, [], false)
+        assert stage.planes[margin] == was
+        // A program that colors a few lines keeps the window.
+        t.feed_str("\x1b[H\x1b[41m\x1b[2K\r\n\x1b[2K")
+        stage.show(t, [], false)
+        assert stage.planes[margin] == was
+    }
+}
