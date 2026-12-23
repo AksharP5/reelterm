@@ -69,15 +69,6 @@ jobs:
       - run: blood test
       - run: tools/package
       - run: python3 -B tests/sessions.py dist/reelterm-macos-arm64/reelterm
-      - run: |
-          mkdir look; r=dist/reelterm-macos-arm64/reelterm
-          cp look.cast look/a.cast
-          python3 -m pip install --break-system-packages fonttools && python3 -c "
-          from fontTools.ttLib import TTCollection
-          for f in TTCollection('/System/Library/Fonts/Menlo.ttc').fonts: print(f['name'].getDebugName(1), f['name'].getDebugName(2), f['name'].getDebugName(16), f['OS/2'].usWeightClass, bin(f['OS/2'].fsSelection), f['post'].italicAngle, f['head'].macStyle)" | tee look/menlo.txt
-          $r still look/a.cast --font Menlo --zoom 1 --size 720p; $r still look/a.cast --zoom 1 --size 720p -o look/b.png; $r still look/a.cast --font Nonesuch || true
-      - uses: actions/upload-artifact@v7
-        with: { name: look-macos-arm64, path: look }
       - uses: actions/upload-artifact@v7
         with:
           name: macos-arm64
@@ -117,15 +108,6 @@ jobs:
           name: ir
       - run: tar -xzf macos-x64.tar.gz && tools/package macos-x64
       - run: python3 -B tests/sessions.py dist/reelterm-macos-x64/reelterm
-      - run: |
-          mkdir look; r=dist/reelterm-macos-x64/reelterm
-          cp look.cast look/a.cast
-          python3 -m pip install --break-system-packages fonttools && python3 -c "
-          from fontTools.ttLib import TTCollection
-          for f in TTCollection('/System/Library/Fonts/Menlo.ttc').fonts: print(f['name'].getDebugName(1), f['name'].getDebugName(2), f['name'].getDebugName(16), f['OS/2'].usWeightClass, bin(f['OS/2'].fsSelection), f['post'].italicAngle, f['head'].macStyle)" | tee look/menlo.txt
-          $r still look/a.cast --font Menlo --zoom 1 --size 720p; $r still look/a.cast --zoom 1 --size 720p -o look/b.png; $r still look/a.cast --font Nonesuch || true
-      - uses: actions/upload-artifact@v7
-        with: { name: look-macos-x64, path: look }
       - uses: actions/upload-artifact@v7
         with:
           name: macos-x64
