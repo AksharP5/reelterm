@@ -1,0 +1,9 @@
+namespace reelterm
+
+test "typing makes a sound, and the prompt and the program do not" {
+    let events: Vec<Event> = [Event { at: 0, what: .Output("$ ") }]
+    let says = ["l", "s", "\r\n", "a.txt  b.txt\r\n", "$ "]
+    for i in 0..says.len() { events.push(Event { at: (i + 1) * 200 * MILLI, what: .Output(says[i].clone()) }) }
+    let keys = [tap.key for tap in Survey.of(Reel { cols: 20, rows: 5, events: move events }).taps]
+    assert keys == [.Letter, .Letter, .Enter]
+}
