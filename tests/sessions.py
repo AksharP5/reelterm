@@ -274,12 +274,14 @@ def test_key_until():
         f.write("""
 import sys, tty
 tty.setraw(0)
+print("\\x1b[?1049h", end="")
 at, names = 1, ["web", "cron", "api", "mail"]
 while True:
     print("\\x1b[H" + "".join(f"{'>' if i == at else ' '} {name}\\r\\n" for i, name in enumerate(names)), end="", flush=True)
     key = sys.stdin.read(1)
     if key == "q": break
     at = min(at + 1, len(names) - 1) if key == "j" else at
+print("\\x1b[?1049l", end="")
 """)
     lines = ["size 60x8", f"shell {sys.executable} menu.py", "until web", "key j until > cron", "mark first", "key j until > api"]
     with open("menu.take", "w") as f:
@@ -295,6 +297,15 @@ while True:
         f.write("\n".join(lines[:3] + ["key down until > api"]))
     code, told = alone("record", "--force", "menu.cast", "--take", "menu.take")
     assert code == 1 and "pressing down does nothing" in told["error"], told
+    # What is left to do once the program has quit does no harm, and the film ends on the program.
+    with open("menu.take", "w") as f:
+        f.write("\n".join(lines + ["key q", "wait 1", "mark done"]))
+    code, told = alone("record", "--force", "menu.cast", "--take", "menu.take")
+    assert code == 0, told
+    film = alone("info", "menu.cast")[1]["filmed_seconds"]
+    for when in ["done", str(film - 0.1)]:
+        assert "> api" in alone("screen", "menu.cast", "--at", when)[1]["lines"], when
+    assert alone("screen", "menu.cast", "--at", str(film + 1))[0] == 1
 
 
 def test_live():
@@ -325,6 +336,9 @@ def test_live():
     assert "> mail" in alone("screen", "live.cast", "--at", "leaving")[1]["lines"]
     code, told = alone("live", "live.cast", "key j")
     assert code == 1 and "--force" in told["error"]
+    code, told = alone("live", "live.cast", "--end")
+    assert code == 0 and not told["open"], "ending what has ended is fine"
+    assert alone("live", "never.cast", "--end")[0] == 1
 
 
 def test_live_secrets_and_ending():

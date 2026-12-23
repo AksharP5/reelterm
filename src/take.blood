@@ -287,7 +287,8 @@ priv fn Session.stuck(mut w: Session, number: u64, why: str) -> Fault needs { st
 }
 
 pub fn Session.step(mut w: Session, line: Order) needs { SharedMemory, pty.PtySys, std.os.Libc, std.sys.Fs } fails { Fault } {
-    if w.live.ended { fail w.stuck(line.number, "the program had already exited") }
+    let presses = line.step is .Type(_) || line.step is .Press { .. } || line.step is .Seek { .. }
+    if presses && w.live.ended { fail w.stuck(line.number, "the program had already exited") }
     try {
         match line.step {
             .Type(text) => {

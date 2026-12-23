@@ -37,6 +37,8 @@ The typing has a human rhythm, and the same take always has the same one.
 | `mark fixed` | Names this moment, for [cuts](cuts.md) and `--from`. |
 | `pace 1.4` | Types this much faster from here on. |
 
+A take can end with the program quitting. The film then closes on the last thing the program showed, not on the empty screen it leaves or on a shell being told `exit`.
+
 Use `until` after anything that takes time, and `wait` for how long the viewer needs to read it. A take that waits for output doesn't break on a slower machine.
 
 A take starts with only `PATH`, `HOME`, `LANG` and terminal variables from your environment (on Windows, also the ones programs need to find the system), so your prompt, aliases and tokens stay out of it. Commands still run as you, on your machine, so read a take before you perform someone else's.

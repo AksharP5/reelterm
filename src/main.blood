@@ -353,7 +353,8 @@ priv fn do_screen(file: str, at: Option<str>, s: Settings, json: bool) needs { s
     let cut = s.read_cut()?
     let reel = load_part(file, s, cut)?
     let when = if at is .Some(text) { Moment.parse(text).find(reel)? } else { reel.duration() }
-    if when > reel.duration() { fail Fault { msg: "the film's last change is at ${seconds(reel.duration())} s" } }
+    let end = reel.duration() + TAIL
+    if when > end { fail Fault { msg: "the film is ${seconds(end)} s long" } }
     let found = shown(reel, s.veil(cut, reel)?, when)
     print(if json { std.json.encode(found) } else { screen_text(found.lines) })
 }
