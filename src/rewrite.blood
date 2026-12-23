@@ -48,7 +48,10 @@ priv fn row_bytes(t: vt.Terminal, row: u64, masks: [bool]) -> str {
         if !masks.is_empty() && masks[row * t.cols() + col] { out.push(if wide { "██" } else { "█" }) } else {
             match cell.content() {
                 .Scalar(c) => std.text.push_scalar(mut out, c)
-                .Grapheme(_) => out.push(t.grapheme_at(row, col))
+                .Grapheme(_) => {
+                    let text = t.grapheme_at(row, col)
+                    out.push(if text.starts_with(PLACEHOLDER) { " " } else { text })
+                }
                 _ => out.push(" ")
             }
         }
@@ -67,7 +70,7 @@ priv fn scrolled(was: [vt.RowKey], now: [vt.RowKey]) -> u64 {
 
 /// A copy of `reel` that shows the same screens at the same times with every secret blocked out.
 pub fn Veil.rewrite(v: Veil, reel: Reel) -> Reel {
-    let t = vt.Terminal.new(reel.rows, reel.cols)
+    let t = reel.terminal()
     let title = if v.gives_away(reel.title) { "" } else { reel.title.clone() }
     let copy = Reel { cols: reel.cols, rows: reel.rows, title: move title, events: [] }
     let drawn: Vec<str> = Vec.filled(reel.rows, "")
@@ -82,7 +85,7 @@ pub fn Veil.rewrite(v: Veil, reel: Reel) -> Reel {
                 continue
             }
             .Resize { cols, rows } => {
-                t.resize(rows, cols)
+                e.what.play(mut t)
                 copy.events.push(Event { at: e.at, what: .Resize { cols, rows } })
                 drawn = Vec.filled(rows, "")
                 keys = [t.row_key(row) for row in 0..rows]

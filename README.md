@@ -16,7 +16,7 @@ Reelterm records what your terminal prints, with timing, in a small text file. T
 
 - **A camera that follows the work.** It moves closer while you type and backs out when a whole screen changes. You don't place keyframes, but [you can](docs/cuts.md#shots).
 - **Any look, after the fact.** Six themes, two bundled fonts, any installed font, 720p to 4K, square and vertical.
-- **Text as your terminal draws it.** Ligatures, real italics, color emoji and accents, and box drawing without gaps.
+- **Text as your terminal draws it.** Ligatures, real italics, color emoji and accents, box drawing without gaps, and inline images.
 - **No dead air.** Pauses longer than a second become a second.
 - **Redaction by default.** Common tokens, keys and passwords that show on screen are blocked out of the film from their first letter. Keystrokes are never recorded.
 - **Fast.** The 16-second video above renders in [2.8 seconds at 1080p60 and 9 seconds at 4K60](docs/performance.md) on 16 cloud vCPUs. Recording adds about 40 microseconds to a keystroke.
@@ -123,7 +123,7 @@ Recordings are [asciicast](https://docs.asciinema.org/manual/asciicast/v2/) file
 - Scripts that join or reorder letters, such as Arabic and Devanagari, are drawn letter by letter.
 - Redaction is pattern matching. It misses secrets that look like ordinary words. [Watch the film before you share it.](docs/privacy.md)
 - FFmpeg writes the compressed formats. Without it you get PNG and Y4M. If yours has no H.264 encoder, as on Fedora, an `.mp4` holds AV1.
-- Images in the terminal (Sixel, Kitty graphics) are not drawn.
+- Images are drawn when a program sends them with the Kitty graphics protocol. Animated ones show their first frame, and Sixel isn't supported. `kitten icat` needs `--transfer-mode=stream`, or it hands your terminal a file that the recording never sees.
 - Building from source on Debian 13 fails, because of [a Blood bug](https://github.com/anomalyco/blood/issues/391). The installed binary works there.
 - Blood is pre-alpha, so the build is pinned to 0.0.19. A newer `blood` downloads that version by itself.
 

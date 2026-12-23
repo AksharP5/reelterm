@@ -15,9 +15,9 @@ pub struct Capture {
 /// Enough to batch a flood of output into a few writes, small enough to lose little in a crash.
 pub const FLUSH_BYTES: u64 = 65_536
 
-pub fn Capture.new(cols: u64, rows: u64, title: str) -> Capture {
+pub fn Capture.new(cols: u64, rows: u64, title: str, cell: Option<(u64, u64)>) -> Capture {
     let pending = std.bytes.Bytes.with_capacity(FLUSH_BYTES * 2)
-    write_header(mut pending, cols, rows, title)
+    write_header(mut pending, cols, rows, title, cell)
     Capture { pending, carry: std.bytes.Bytes.new(), started: std.perf.now_ns() }
 }
 

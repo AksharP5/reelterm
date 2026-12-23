@@ -1,0 +1,23 @@
+namespace reelterm
+
+/// A two by two RGB image, asked for at five columns and three rows.
+priv const SHOW: str = "\x1b_Ga=T,f=24,s=2,v=2,c=5,r=3,q=2;////////////////\x1b\\"
+
+test "a picture keeps its place as text scrolls it off the top" {
+    let reel = Reel { cols: 20, rows: 5, cell: .Some((10, 20)), events: [Event { at: 0, what: .Output("one\r\n$SHOW\r\n") }, Event { at: 1, what: .Output("a\r\nb\r\n") }] }
+    let t = reel.terminal()
+    reel.events[0].what.play(mut t)
+    let before = placed(t)
+    assert before.len() == 1
+    assert before[0].area == Area { left: 0, top: 1, right: 5, bottom: 4 }
+    assert before[0].aspect > 0.83 && before[0].aspect < 0.84
+    reel.events[1].what.play(mut t)
+    assert placed(t)[0].area == Area { left: 0, top: 0, right: 5, bottom: 2 }
+}
+
+test "a redacted copy leaves pictures out, since nothing can search them" {
+    let reel = Reel { cols: 20, rows: 5, events: [Event { at: 0, what: .Output("one\r\n${SHOW}two") }] }
+    let text = Veil.new(true, [])?.rewrite(reel).encode().to_str()?
+    assert !text.contains("_G")
+    assert text.contains("one") && text.contains("two")
+}

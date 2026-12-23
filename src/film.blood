@@ -68,7 +68,7 @@ pub fn Film.new(move reel: Reel, move look: Look, move cues: Vec<Cue>, shape: Sh
         taps: survey.taps.clone()
         frames: ((reel.duration() + TAIL) * shape.fps + SECOND - 1) / SECOND
         next: 0
-        term: vt.Terminal.new(reel.rows, reel.cols)
+        term: reel.terminal()
         reel: move reel
         veil: move veil
         zoom

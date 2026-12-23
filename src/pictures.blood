@@ -1,0 +1,204 @@
+/// Pictures that programs show with the Kitty graphics protocol: where they are on the grid, and
+/// their pixels at the size the stage paints them.
+namespace reelterm
+
+/// A picture on the grid. Its place is in cells, so it holds for a cell of any size.
+@derive(Copy, Eq)
+pub struct Placed {
+    /// The image, and which version of its pixels.
+    image: u32
+    version: u64
+    /// The part of the image that shows, as `x, y, width, height`.
+    part: [u32; 4]
+    x: f32
+    y: f32
+    w: f32
+    h: f32
+    /// Width over height in the recorded terminal, whose cells may have had another shape.
+    aspect: f32
+    /// The cells it may cover.
+    pub area: Area
+    pub z: i32
+}
+
+/// Whether two show the same thing, wherever they are.
+pub fn Placed.same_pixels(a: Placed, b: Placed) -> bool { a.image == b.image && a.version == b.version && a.part == b.part }
+
+/// The character that stands where a picture goes, so that a program moving text moves it too.
+pub const PLACEHOLDER: str = "\u{10EEEE}"
+
+/// Larger pictures than this are left out.
+priv const MOST_PIXELS: u64 = 64_000_000
+
+priv fn find_image(t: vt.Terminal, id: u32) -> Option<view vt.KittyImage> {
+    let images = t.sink.kitty.images.view_of()
+    for i in 0..images.len() { if images[i].id == id { return .Some(images[i]) } }
+    .None
+}
+
+/// Every picture on screen, the lowest first.
+pub fn placed(t: vt.Terminal) -> Vec<Placed> {
+    let out: Vec<Placed> = []
+    if t.kitty_placement_count() == 0 { return out }
+    let (rows, cols) = (t.rows(), t.cols())
+    let px = t.pixel_size ?? return out
+    let cell_w = px.width.to_f32() / cols.to_f32()
+    let cell_h = px.height.to_f32() / rows.to_f32()
+    let runs = t.kitty_viewport_placeholders()
+    // Rows are counted from the first the terminal ever had.
+    let top = if t.is_alt_screen() { 0u64 } else { t.primary.evicted_rows + t.primary.scrollback_len() }
+    for p in t.kitty_placements_sorted(t.is_alt_screen()) {
+        let .Some(image) = find_image(t, p.image_id) else { continue }
+        if p.src_w == 0 || p.src_h == 0 { continue }
+        let shape = p.src_w.to_f32() / p.src_h.to_f32()
+        let here = Placed {
+            image: p.image_id, version: image.root_gen, part: [p.src_x, p.src_y, p.src_w, p.src_h]
+            x: 0.0, y: 0.0, w: 0.0, h: 0.0, aspect: shape
+            area: Area { left: 0, top: 0, right: 0, bottom: 0 }, z: p.z_index
+        }
+        match p.anchor {
+            .Absolute { abs_row, col, .. } => {
+                let w = p.src_w.to_f32()
+                let h = p.src_h.to_f32()
+                if p.req_cols > 0 {
+                    w = p.req_cols.to_f32() * cell_w
+                    h = if p.req_rows > 0 { p.req_rows.to_f32() * cell_h } else { w / shape }
+                } else if p.req_rows > 0 {
+                    h = p.req_rows.to_f32() * cell_h
+                    w = h * shape
+                }
+                let row = abs_row.to_i64() - top.to_i64()
+                let bottom = row + p.rows.to_i64()
+                if bottom <= 0 || row >= rows.to_i64() || col.to_u64() >= cols { continue }
+                here.x = col.to_f32() + p.cell_x_off.to_f32() / cell_w
+                here.y = row.to_f32() + p.cell_y_off.to_f32() / cell_h
+                here.w = w / cell_w
+                here.h = h / cell_h
+                here.aspect = w / h
+                here.area = Area {
+                    left: col.to_u64(), right: std.num.min(col.to_u64() + p.cols.to_u64(), cols)
+                    top: std.num.max(row, 0).to_u64(), bottom: std.num.min(bottom.to_u64(), rows)
+                }
+                out.push(here)
+            }
+            .Virtual => {
+                // Shown wherever the program printed placeholder characters, a run of them per row.
+                let whole = p.cols.to_f32() * cell_w / shape / cell_h
+                here.w = if whole > p.rows.to_f32() { p.rows.to_f32() * cell_h * shape / cell_w } else { p.cols.to_f32() }
+                here.h = std.f32.min(whole, p.rows.to_f32())
+                let first = out.len()
+                for r in runs {
+                    if r.image_id != p.image_id || r.placement_id != 0 && r.placement_id != p.placement_id { continue }
+                    let one = here
+                    one.x = r.col.to_f32() - r.src_col.to_f32() + (p.cols.to_f32() - here.w) / 2.0
+                    one.y = r.row.to_f32() - r.src_row.to_f32() + (p.rows.to_f32() - here.h) / 2.0
+                    one.area = Area { left: r.col, top: r.row, right: r.col + r.width_cols.to_u64(), bottom: r.row + r.height_rows.to_u64() }
+                    let joined = false
+                    for i in first..out.len() {
+                        if out[i].x == one.x && out[i].y == one.y {
+                            out[i].area = out[i].area.join(one.area)
+                            joined = true
+                        }
+                    }
+                    if !joined { out.push(one) }
+                }
+            }
+            .Relative { .. } => {}
+        }
+    }
+    out
+}
+
+/// A placed picture, scaled for the stage. Its corner is in stage pixels from the grid's.
+pub struct Picture {
+    pub spot: Placed
+    left: i64
+    top: i64
+    w: u64
+    h: u64
+    cover: Vec<u8>
+    /// Three planes of color, one after another.
+    planes: Vec<u8>
+}
+
+/// The part at `x, y, width, height` of an image `across` pixels wide, `each` bytes a pixel, as RGBA.
+priv fn cut_out(bytes: [u8], across: u64, each: u64, part: [u32; 4]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(part[2].to_u64() * part[3].to_u64() * 4)
+    for y in part[1].to_u64()..part[1].to_u64() + part[3].to_u64() {
+        for x in part[0].to_u64()..part[0].to_u64() + part[2].to_u64() {
+            let at = (y * across + x) * each
+            for c in 0..3u64 { out.push(bytes[at + c]) }
+            out.push(if each == 4 { bytes[at + 3] } else { 255 })
+        }
+    }
+    out
+}
+
+/// The part of the image that `spot` shows, as RGBA; empty when it can't be read.
+priv fn pixels_of(t: vt.Terminal, spot: Placed) -> Vec<u8> {
+    let shown = find_image(t, spot.image) ?? return []
+    let across = shown.width.to_u64()
+    match shown.root {
+        .Rgb(bytes) => cut_out(bytes, across, 3, spot.part)
+        .Rgba(bytes) => cut_out(bytes, across, 4, spot.part)
+        .Png { bytes, .. } => {
+            let .Some(png) = (try image.decode(bytes, image.Caps { max_pixels: MOST_PIXELS })).ok() else { return [] }
+            cut_out(png.pixels, across, 4, spot.part)
+        }
+    }
+}
+
+/// The picture at `spot`, for cells of this size.
+pub fn Picture.new(t: vt.Terminal, spot: Placed, cell_w: u64, cell_h: u64, space: Space) -> Picture {
+    let out = Picture { spot, left: corner(spot.x, cell_w), top: corner(spot.y, cell_h), w: 0, h: 0, cover: [], planes: [] }
+    let w = spot.w * cell_w.to_f32()
+    let h = spot.h * cell_h.to_f32()
+    if w > h * spot.aspect { w = h * spot.aspect } else { h = w / spot.aspect }
+    let to_w = std.num.max((w + 0.5).to_u64(), 1)
+    let to_h = std.num.max((h + 0.5).to_u64(), 1)
+    let pixels = pixels_of(t, spot)
+    if pixels.is_empty() || to_w * to_h > MOST_PIXELS { return out }
+    let scaled = scale_picture(pixels, spot.part[2].to_u64(), spot.part[3].to_u64(), to_w, to_h)
+    let inks: Vec<Ink> = [c.ink(space) for c in scaled.colors]
+    for p in 0..3u64 { for k in inks { out.planes.push(k.planes[p]) } }
+    out.cover = scaled.cover.clone()
+    out.w = to_w
+    out.h = to_h
+    out
+}
+
+priv fn corner(cells: f32, size: u64) -> i64 { (cells * size.to_f32()).round().to_i64() }
+
+/// Whether this can show `spot` too, by moving there.
+pub fn Picture.fits(k: Picture, spot: Placed) -> bool {
+    k.spot.same_pixels(spot) && k.spot.w == spot.w && k.spot.h == spot.h && k.spot.aspect == spot.aspect
+}
+
+pub fn Picture.move_to(mut k: Picture, spot: Placed, cell_w: u64, cell_h: u64) {
+    k.spot = spot
+    k.left = corner(spot.x, cell_w)
+    k.top = corner(spot.y, cell_h)
+}
+
+/// Paints what falls into one text row: `rows` is that row's scanlines, `stride` apart, and the grid starts at `x0`.
+@overflow(wrap)
+pub fn Picture.paint(k: Picture, mut rows: [u8], stride: u64, x0: u64, p: u64, row: u64, cell_w: u64, cell_h: u64) {
+    if row < k.spot.area.top || row >= k.spot.area.bottom { return }
+    let line = (row * cell_h).to_i64()
+    let from_y = std.num.max(k.top, line)
+    let to_y = std.num.min(k.top + k.h.to_i64(), line + cell_h.to_i64())
+    let from_x = std.num.max(k.left, (k.spot.area.left * cell_w).to_i64())
+    let to_x = std.num.min(k.left + k.w.to_i64(), (k.spot.area.right * cell_w).to_i64())
+    if from_y >= to_y || from_x >= to_x { return }
+    let n = (to_x - from_x).to_u64()
+    for y in from_y..to_y {
+        let at = (y - k.top).to_u64() * k.w + (from_x - k.left).to_u64()
+        let to = (y - line).to_u64() * stride + x0 + from_x.to_u64()
+        let cover = k.cover.view_of()[at..at + n]
+        let color = k.planes.view_of()[p * k.w * k.h + at..p * k.w * k.h + at + n]
+        for i in 0..n {
+            let a = cover[i].to_u32()
+            rows[to + i] = ((rows[to + i].to_u32() * (255 - a) + color[i].to_u32() * a + 127) / 255).to_u8()
+        }
+    }
+}

@@ -1,7 +1,7 @@
 namespace reelterm
 
 test "a recording survives being written and read back" {
-    let reel = Reel { cols: 80, rows: 24, title: "say \"hi\"", events: [
+    let reel = Reel { cols: 80, rows: 24, title: "say \"hi\"", cell: .Some((9, 18)), events: [
         Event { at: 1_500_000, what: .Output("\x1b[31mred\x1b[0m\r\n\u{2713}") }
         Event { at: 2 * SECOND, what: .Resize { cols: 100, rows: 30 } }
         Event { at: 3 * SECOND, what: .Mark("deploy") }
@@ -10,6 +10,7 @@ test "a recording survives being written and read back" {
     let back = Reel.parse(text)?
     assert back.encode().to_str()? == text
     assert back.title == "say \"hi\""
+    assert back.cell == .Some((9, 18))
     assert back.events[0].at == 1_500_000
     assert back.events[0].what is .Output(s) && s == "\x1b[31mred\x1b[0m\r\n\u{2713}"
     assert back.max_size() == (100, 30)

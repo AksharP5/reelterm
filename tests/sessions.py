@@ -11,7 +11,7 @@ os.chdir(tempfile.mkdtemp())
 
 
 def resize(fd, rows, cols):
-    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, cols * 9, rows * 18))
 
 
 # The same prompt everywhere, whatever the machine's own bash setup says.
@@ -114,7 +114,7 @@ def test_shell_session():
     assert t.finish() == 0
     head, rows = events("shell.cast")
     assert (head["version"], head["width"], head["height"]) == (2, 80, 24)
-    assert set(head) == {"version", "width", "height"}, "the header names more than a size"
+    assert set(head) == {"version", "width", "height", "cell"}, "the header names more than a size"
     assert "café 42" in output("shell.cast")
     assert ["r", "100x40"] in [row[1:] for row in rows]
     assert [row[0] for row in rows] == sorted(row[0] for row in rows)
@@ -142,6 +142,14 @@ def test_large_paste():
     t.send(pasted)
     assert t.finish() == 0
     assert hashlib.sha256(pasted.encode()).hexdigest() in output("paste.cast")
+
+
+def test_pixel_size():
+    ask = "import fcntl, termios; print(fcntl.ioctl(0, termios.TIOCGWINSZ, bytes(8)).hex())"
+    t = Terminal(REELTERM, "record", "pixels.cast", "-c", f"python3 -c '{ask}'")
+    assert t.finish() == 0
+    assert struct.pack("HHHH", 24, 80, 720, 432).hex() in output("pixels.cast")
+    assert json.loads(open("pixels.cast").readline())["cell"] == [9, 18]
 
 
 def test_command_status():
