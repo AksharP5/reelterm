@@ -43,6 +43,23 @@ A take starts with only `PATH`, `HOME`, `LANG` and terminal variables from your 
 
 [`demo/demo.take`](../demo/demo.take) is the one behind the README's video.
 
+## One call at a time
+
+A take is written before its session runs. To see the screen first and then decide what to press, perform the session in calls. Each one takes any number of lines from the table, waits for the program to finish drawing, and prints the screen:
+
+```sh
+reelterm live demo.cast 'size 100x24' 'shell lazygit'
+reelterm live demo.cast 'key enter' 'key down'
+reelterm live demo.cast 'key space' 'mark staged'
+reelterm live demo.cast --end
+```
+
+The first call opens the session, and only it can have `size`, `shell` and `env`. With no lines, a call prints the screen as it is now. The time between calls becomes one long pause, which filming shortens like any other.
+
+A pattern that doesn't come fails the call, not the session. The session ends when its program exits, with `--end`, or after half an hour without a call. Then `demo.cast` is an ordinary recording. It already is while the session is open, so `reelterm still demo.cast` shows you the screen in color.
+
+`--json` answers `recording`, `open`, `status` (how the program exited, once it has) and `screen`, which holds what [`reelterm screen --json`](../README.md#commands) prints.
+
 ## In CI
 
 A take needs no terminal, so a workflow can film your demo on every release:

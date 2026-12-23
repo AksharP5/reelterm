@@ -114,8 +114,6 @@ priv fn record_unattended(o: RecordOptions, grid: (u64, u64)) -> pty.ExitStatus
         s.listen(mut child, TICK) { _ => false }?
         s.capture.flush(file)?
     }
-    s.capture.finish()
-    s.capture.flush(file)?
     see_out(move child)
 }
 

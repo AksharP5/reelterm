@@ -6,13 +6,15 @@ Everything happens on your machine. Reelterm makes no network requests.
 
 A recording holds what the terminal **printed**, when, and its size in cells and pixels. It doesn't hold what you **typed**. Letters you type usually end up in it anyway, because the shell prints them back. When a program turns that off, as `sudo` and `ssh` do for passwords, nothing is stored.
 
+The lines you give `reelterm live` pass through a folder beside the recording that only you can open. Each is deleted once it's read.
+
 It doesn't store your environment, username, hostname or the command line. But programs print those. Most prompts show a username and a directory, and many shells also set the window title, which never shows in a film but is in the file.
 
 A new recording is readable only by you (mode `0600`). On Windows it has the permissions of the folder it's in.
 
 ## Redaction
 
-`render`, `still`, `screen` and `redact` look for secrets on the finished screen, where text that was colored, wrapped or typed a letter at a time reads as one piece. When a rule finds one anywhere in the recording, Reelterm hides it everywhere, including while it's half typed.
+`render`, `still`, `screen`, `live` and `redact` look for secrets on the finished screen, where text that was colored, wrapped or typed a letter at a time reads as one piece. When a rule finds one anywhere in the recording, Reelterm hides it everywhere, including while it's half typed.
 
 The built-in rules cover:
 

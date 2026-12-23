@@ -19,7 +19,18 @@ reelterm record tests.cast -c 'cargo test' --grid 90x26 --force --json
 
 `sh` runs the command, or on Windows `cmd`. For PowerShell, name it: `-c 'powershell -Command Get-ChildItem'`. `status` in the answer, and the exit status, are the command's own. Nobody is at the keys, so a command that waits for one never ends. The film shows only what the command prints; to show it being typed, `run` it in a take.
 
-**Anything with typing in it** (a shell session, vim, a TUI): write a take, a script of keys with real programs behind it.
+**A program you have to look at first** (a TUI, a prompt, anything whose screen you can't predict): open a session and drive it. Each call does its lines, waits for the screen to come to rest, and prints it.
+
+```sh
+reelterm live demo.cast 'size 90x26' 'shell lazygit'   # opens the session
+reelterm live demo.cast 'key enter' 'key down'         # goes on in it
+reelterm live demo.cast 'key space' 'mark staged'
+reelterm live demo.cast --end                          # or the program exits by itself
+```
+
+The lines are those of a take: `run`, `type`, `key`, `until`, `wait`, `mark`. A failed `until` leaves the session open, so look at the screen in the error and go on. Text doesn't show a selection made only of color; `reelterm still demo.cast -o now.png` does, during the session too. Your thinking time between calls is one pause, cut to a second in the film. Mistakes do stay in the film, so once you know the way, start over with `--force` and go straight there.
+
+**A session you can write down** (typing in a shell, or anything to film again when the product changes): write a take, the same lines in a file.
 
 ```
 # demo.take
@@ -34,7 +45,9 @@ wait 1.5
 reelterm record demo.cast --take demo.take --force --json
 ```
 
-After every command, put `until` and a pattern from the end of its output, then `wait` for as long as a viewer needs to read it. (Filming cuts every pause to one second, unless you render with a larger `--idle`.) If the pattern doesn't come, the error shows what was on the screen instead. `reelterm guide takes` has every line a take can hold.
+After every command, put `until` and a pattern from the end of its output, then `wait` for as long as a viewer needs to read it. (Filming cuts every pause to one second, unless you render with a larger `--idle`.) If the pattern doesn't come, the error shows what was on the screen instead. For a list whose order you can't know, `key j until > api` presses until it's there. `reelterm guide takes` has every line.
+
+If the film shows `git status`, keep the recording outside that repository.
 
 Some programs, `git log` among them, open a pager and wait there: turn it off with `env GIT_PAGER=cat` at the top, or leave it with `key q`.
 

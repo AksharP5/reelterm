@@ -15,6 +15,7 @@ on:
       - tests/sessions*
       - src/console.blood
       - src/installed.blood
+      - src/live.blood
       - src/play.blood
       - src/record.blood
       - src/shell.blood
