@@ -6,12 +6,14 @@ pace 1.15
 
 run bun test
 until 1 fail
-wait 1.5
+wait 1.2
 
 run vim size.ts
-wait 1.1
-type 6Gf>
-wait 0.7
+wait 0.8
+key j 5
+wait 0.3
+type f>
+wait 0.9
 type a=
 key esc
 wait 1.4

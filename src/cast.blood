@@ -184,6 +184,23 @@ priv fn Reel.last_sight(r: Reel) -> u64 {
     seen
 }
 
+/// How long the last screen stays up: long enough to read what only just came.
+pub fn Reel.tail(r: Reel) -> u64 {
+    let t = r.terminal()
+    let before: Set<vt.RowKey> = Set.new()
+    let near = false
+    for e in r.events {
+        if !near && e.at + 1500 * MILLI > r.duration() {
+            near = true
+            for row in 0..t.rows() { before.insert(t.row_key(row)) }
+        }
+        e.what.play(mut t)
+    }
+    let lines: u64 = 0
+    for row in 0..t.rows() { if !before.contains(t.row_key(row)) && !t.row_text(row).trim().is_empty() { lines += 1 } }
+    1800 * MILLI + std.num.min(lines, 20) * 100 * MILLI
+}
+
 /// Feeds a terminal one event.
 pub fn What.play(w: What, mut t: vt.Terminal) {
     match w {

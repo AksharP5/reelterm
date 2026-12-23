@@ -10,8 +10,15 @@ pub struct Shot { pub at: u64, pub area: Option<Area>, pub zoom: f32 }
 priv const LEAD: u64 = 450 * MILLI
 /// A move frames everything coming up within this long, so that the next beat needs no other.
 priv const AHEAD: u64 = 2200 * MILLI
-/// The shortest hold before the camera may close in further.
-priv const HOLD: u64 = 1100 * MILLI
+/// How long something stays in view before the camera closes in on something else, and how much longer
+/// for each line of it.
+priv const READ: u64 = 1100 * MILLI
+priv const READ_LINE: u64 = 25 * MILLI
+priv const READ_MOST: u64 = 1500 * MILLI
+/// The camera goes nowhere that it would have to leave again within this long.
+priv const STAY: u64 = 2000 * MILLI
+/// A move closer than this shows little more than it cuts off, so it is a real one or none.
+priv const WORTH_IT: f32 = 1.3
 priv const STEP: u64 = 50 * MILLI
 
 /// Everything that happens in `[from, to)`; `first` skips beats already behind.
@@ -25,6 +32,17 @@ priv fn activity(beats: [Beat], first: u64, from: u64, to: u64) -> Option<Area> 
     out
 }
 
+/// Whether everything before `first` that a shot of `next` leaves out has been up long enough to read.
+priv fn Stage.has_shown(s: Stage, next: Shot, beats: [Beat], first: u64, now: u64) -> bool {
+    for back in 0..first {
+        let b = beats[first - 1 - back]
+        if b.at + READ_MOST < now { return true }
+        let lines = b.area.bottom - b.area.top
+        if now < b.at + std.num.min(READ + READ_LINE * lines, READ_MOST) && !s.sees(next, b.area) { return false }
+    }
+    true
+}
+
 /// Plans the shots for `beats` on stage `s`, ending wide at `finish`.
 pub fn direct(beats: [Beat], s: Stage, finish: u64) -> Vec<Shot> {
     let shots: Vec<Shot> = [Shot { at: 0, area: .None, zoom: 1.0 }]
@@ -34,18 +52,23 @@ pub fn direct(beats: [Beat], s: Stage, finish: u64) -> Vec<Shot> {
         let from = now.saturating_sub(STEP)
         while first < beats.len() && beats[first].at < from { first += 1 }
         let held = shots[shots.len() - 1]
-        if activity(beats, first, from, now + LEAD) is .Some(need) {
-            let coming = activity(beats, first, from, now + AHEAD) ?? need
+        if activity(beats, first, from, now + AHEAD) is .Some(coming) {
             let zoom = s.closest(coming)
-            // Lines cut off at the left read as a mistake, so they are shown whole if that costs little.
-            let whole = Area { left: 0, ..coming }
-            if s.closest(whole) >= zoom * 0.75 {
+            // Lines that are cut off read as a mistake, the more so at their start, so they are shown whole if
+            // that costs little.
+            for whole in [Area { left: 0, right: s.columns(), ..coming }, Area { left: 0, ..coming }] {
+                if s.closest(whole) < zoom * 0.75 { continue }
                 coming = whole
                 zoom = s.closest(whole)
+                break
             }
-            let lost = !s.sees(held, need)
-            if lost || (zoom > held.zoom * 1.2 && now >= held.at + HOLD) {
-                shots.push(Shot { at: now, area: if zoom == 1.0 { .None } else { .Some(coming) }, zoom })
+            let next = Shot { at: now, area: if zoom == 1.0 { .None } else { .Some(coming) }, zoom }
+            let stays = now + STAY <= finish
+            let lost = if activity(beats, first, from, now + LEAD) is .Some(need) { !s.sees(held, need) } else { false }
+            if lost {
+                shots.push(if stays { next } else { Shot { at: now, area: .None, zoom: 1.0 } })
+            } else if zoom > held.zoom * 1.2 && stays && now >= held.at + READ && s.has_shown(next, beats, first, now) {
+                shots.push(next)
             }
         }
         now += STEP
@@ -53,6 +76,9 @@ pub fn direct(beats: [Beat], s: Stage, finish: u64) -> Vec<Shot> {
     if shots[shots.len() - 1].zoom > 1.0 { shots.push(Shot { at: finish, area: .None, zoom: 1.0 }) }
     shots
 }
+
+/// How many columns fit across the window.
+priv fn Stage.columns(s: Stage) -> u64 { (s.window.2 - (s.grid_x - s.window.0) * 2) / s.atlas.cell_w }
 
 /// The zoom at which `area` fills the frame, with room around it.
 priv fn Stage.fills(s: Stage, area: Area) -> f32 {
@@ -64,24 +90,37 @@ priv fn Stage.fills(s: Stage, area: Area) -> f32 {
 /// The closest the camera can be and still hold all of `area`.
 pub fn Stage.closest(s: Stage, area: Area) -> f32 {
     let zoom = s.fills(area)
-    // A nudge closer reads as a mistake, so it is a real move or none.
-    if zoom < 1.18 { 1.0 } else { std.f32.min(zoom, s.closest) }
+    if zoom < WORTH_IT { 1.0 } else { std.f32.min(zoom, s.closest) }
 }
 
-/// The view a shot gives of this stage: all of its area, centered, and never past the scene's edge.
+/// Where a view `seen` pixels long starts along one axis of the scene, to have `from..to` in the middle.
+/// It shows no more of the backdrop than a margin beside the window, and cuts between cells, not through one.
+priv fn aim(from: f32, to: f32, seen: f32, window: u64, window_len: u64, scene: u64, grid: u64, cell: u64) -> f32 {
+    let window_from = window.to_f32()
+    let window_mid = window_from + window_len.to_f32() / 2.0
+    let margin = (grid - window).to_f32()
+    let slack = window_len.to_f32() + margin * 2.0 - seen
+    let at = if slack <= 0.0 { window_mid - seen / 2.0 } else {
+        std.f32.clamp((from + to - seen) / 2.0, window_from - margin, window_from - margin + slack)
+    }
+    let past = at - grid.to_f32()
+    if past > 0.0 && slack > 0.0 { at = grid.to_f32() + (past / cell.to_f32()).floor() * cell.to_f32() }
+    std.f32.clamp(at, 0.0, scene.to_f32() - seen).floor()
+}
+
+/// The view a shot gives of this stage: all of its area, as near the middle as the window allows.
 pub fn Stage.frame(s: Stage, shot: Shot) -> View {
     let .Some(a) = shot.area else { return View { x: 0.0, y: 0.0, ratio: s.zoom } }
     let zoom = std.f32.clamp(std.f32.min(shot.zoom, s.fills(a)), 1.0, s.zoom)
-    let seen_w = s.width.to_f32() / zoom
-    let seen_h = s.height.to_f32() / zoom
     let left = (s.grid_x + a.left * s.atlas.cell_w).to_f32()
     let right = (s.grid_x + a.right * s.atlas.cell_w).to_f32()
     let top = (s.grid_y + a.top * s.atlas.cell_h).to_f32()
     let bottom = (s.grid_y + a.bottom * s.atlas.cell_h).to_f32()
+    let (x, y, w, h) = s.window
     // Whole pixels, so that a shot at the closest zoom is an exact copy.
     View {
-        x: std.f32.clamp((left + right - seen_w) / 2.0, 0.0, s.width.to_f32() - seen_w).floor()
-        y: std.f32.clamp((top + bottom - seen_h) / 2.0, 0.0, s.height.to_f32() - seen_h).floor()
+        x: aim(left, right, s.width.to_f32() / zoom, x, w, s.width, s.grid_x, s.atlas.cell_w)
+        y: aim(top, bottom, s.height.to_f32() / zoom, y, h, s.height, s.grid_y, s.atlas.cell_h)
         ratio: s.zoom / zoom
     }
 }

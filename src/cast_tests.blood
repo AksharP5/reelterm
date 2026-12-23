@@ -93,3 +93,10 @@ test "a film opens on the first whole screen, and what follows keeps its time" {
     reel.tighten(SECOND, 1.0)
     assert [e.at for e in reel.events] == [0, 0, 0, 590 * MILLI]
 }
+
+test "the last screen stays longer when there is more to read on it" {
+    let short = Reel { cols: 40, rows: 24, events: [Event { at: 0, what: .Output("ok") }] }
+    let long = Reel { cols: 40, rows: 24, events: [Event { at: 0, what: .Output(std.text.repeat("a line of output\r\n", 15)) }] }
+    let read = Reel { cols: 40, rows: 24, events: [Event { at: 0, what: long.events[0].what.clone() }, Event { at: 5 * SECOND, what: .Output("$ ") }] }
+    assert long.tail() > short.tail() + SECOND && read.tail() == short.tail()
+}
