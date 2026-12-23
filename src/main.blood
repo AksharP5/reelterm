@@ -8,7 +8,7 @@ pub const VERSION: str = "0.1.0"
 priv enum Do {
     @cli.Command(help: "Record a shell, a command, or a scripted take")
     Record {
-        @cli.Command(positional: true, value_name: "FILE", help: "Where to write (default reel.cast)")
+        @cli.Command(positional: true, value_name: "FILE", help: "Where to write (default reel.cast). With a video's name, the recording is filmed too")
         file: Option<str>
         @cli.Command(short: "c", value_name: "COMMAND", help: "Record this command instead of a shell")
         command: Option<str>
@@ -16,6 +16,8 @@ priv enum Do {
         take: Option<str>
         @cli.Command(value_name: "TEXT", help: "Title shown above the terminal in films")
         title: Option<str>
+        @cli.Command(value_name: "FILE", help: "How to film it, as a TOML cut file")
+        cut: Option<str>
         @cli.Command(help: "Replace FILE if it exists")
         force: bool
     }
@@ -82,6 +84,14 @@ priv fn beside(path: str, ending: str) -> str {
     "$stem$ending"
 }
 
+/// The kinds of file `render` writes.
+priv const FILMS: [str; 6] = [".mp4", ".webm", ".mov", ".mkv", ".gif", ".y4m"]
+
+priv fn film_ending(path: str) -> Option<str> {
+    for ending in FILMS { if path.ends_with(ending) { return .Some(ending.clone()) } }
+    .None
+}
+
 /// `ns` as seconds with one decimal.
 priv fn seconds(ns: u64) -> str {
     let tenths = (ns + 50 * MILLI) / (100 * MILLI)
@@ -96,36 +106,47 @@ priv fn free_name() -> str needs { std.sys.Fs } {
     "reel-$n.cast"
 }
 
-priv fn do_record(file: Option<str>, command: Option<str>, take: Option<str>, title: str, force: bool) -> u8
-    needs { pty.PtySys, std.os.Libc, std.sys.Poll, std.sys.Tty, std.sys.Fs, std.sys.Signals, std.sys.Env, std.sys.Stdio } fails { Fault } {
-    let path = file ?? free_name()
+priv fn do_record(file: Option<str>, command: Option<str>, take: Option<str>, title: str, cut: Option<str>, force: bool) -> u8
+    needs { pty.PtySys, std.os.Libc, std.sys.Poll, std.sys.Tty, std.sys.Fs, std.sys.Signals, std.sys.Env, std.sys.Stdio, std.sys.Process, std.tasks.Tasks } fails { Fault } {
+    let wanted = if file is .Some(name) { name.clone() } else { free_name() }
+    let film = film_ending(wanted)
+    let path = if film is .Some(ending) { "${wanted[..wanted.len() - ending.len()].clone()}.cast" } else { wanted.clone() }
+    // A session is too much to lose to something that could have been checked before it.
+    if film is .Some(ending) && ending != ".y4m" { let _ = find_encoder(wanted)? }
+    if cut is .Some(c) {
+        if film is .None { fail Fault { msg: "--cut is for filming; give the film's name too, such as reel.mp4" } }
+        let _ = load_cut(c)?
+    }
     if !force && (std.sys.Fs.exists(path) ?? true) { fail Fault { msg: "$path exists; pass --force to replace it" } }
+    let status: u8 = 0
     if take is .Some(script) {
         let text = std.sys.Fs.read_text(script) catch { _ => fail Fault { msg: "cannot read $script" } }
         let t = Take.parse(text) catch { Fault { msg } => fail Fault { msg: "$script: $msg" } }
         t.perform(path, title) catch { Fault { msg } => fail Fault { msg: "$script: $msg" } }
-        say("saved $path")
-        return 0
+    } else {
+        let words: Vec<str> = if command is .Some(line) { ["/bin/sh", "-c", line.clone()] } else { [] }
+        if command is .None { say("recording to $path; type exit to finish") }
+        let ended = record(RecordOptions { path: path.clone(), command: move words, title: title.clone() })?
+        // A recorded command's own result matters to whatever ran us; how a shell was left does not.
+        if command.is_some() {
+            status = match ended {
+                .Exited(code) => code.to_u8()
+                .Signaled(n) => (128 + n).to_u8()
+                .Unknown => 1
+            }
+        }
     }
-    let words: Vec<str> = if command is .Some(line) { ["/bin/sh", "-c", line.clone()] } else { [] }
-    if command is .None { say("recording to $path; type exit to finish") }
-    let status = record(RecordOptions { path: path.clone(), command: move words, title: title.clone() })?
-    say("saved $path\nfilm it: reelterm render $path")
-    // A recorded command's own result matters to whatever ran us; how a shell was left does not.
-    if command is .None { return 0 }
-    match status {
-        .Exited(code) => code.to_u8()
-        .Signaled(n) => (128 + n).to_u8()
-        .Unknown => 1
-    }
+    say("saved $path")
+    if film.is_some() { do_render(path, .Some(wanted), Settings { cut: cut.clone() }, .None, false, .None, .None)? } else { say("film it: reelterm render $path") }
+    status
 }
 
 priv fn do_render(file: str, output: Option<str>, s: Settings, fps: Option<u64>, sound: bool, quality: Option<u64>, encoder: Option<str>)
-    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Fault } {
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Fault } {
     let path = output ?? beside(file, ".mp4")
     let raw = path == "-" || path.ends_with(".y4m")
     let gif = path.ends_with(".gif")
-    if !raw && !gif && !path.ends_with(".mp4") && !path.ends_with(".webm") && !path.ends_with(".mov") && !path.ends_with(".mkv") {
+    if !raw && film_ending(path) is .None {
         fail Fault { msg: "'$path' does not end in .mp4, .webm, .mov, .mkv, .gif or .y4m" }
     }
     let cut = if s.cut is .Some(c) { load_cut(c)? } else { Cut {} }
@@ -141,7 +162,8 @@ priv fn do_render(file: str, output: Option<str>, s: Settings, fps: Option<u64>,
         let live = std.sys.Stdio.is_tty(2)
         let total = film.frames
         let shown: u64 = 101
-        let wav = "$path.sound.wav"
+        // Away from the film, so that a render stopped halfway leaves nothing beside it.
+        let wav = "${std.sys.Env.var("TMPDIR") ?? "/tmp"}/reelterm-${std.sys.Process.pid()}.wav"
         let codec = if encoder is .Some(name) { name.clone() } else { find_encoder(path)? }
         // A stand-in for the usual encoder may not play everywhere, so say which it was.
         if encoder is .None && codec != "gif" && codec != "libx264" && codec != "libvpx-vp9" { how = " by $codec" }
@@ -256,7 +278,7 @@ priv fn run(args: Vec<str>) -> u8
     fails { Fault } {
     let what = cli.parse_versioned<Do>("reelterm", VERSION, args) catch { usage => return cli.report(usage) }
     match move what {
-        .Record { file, command, take, title, force } => return do_record(file, command, take, title ?? "", force)?
+        .Record { file, command, take, title, cut, force } => return do_record(file, command, take, title ?? "", cut, force)?
         .Render { file, output, settings, fps, sound, quality, encoder } => do_render(file, output, settings, fps, sound, quality, encoder)?
         .Still { file, at, output, settings } => do_still(file, at, output, settings)?
         .Play { file, speed, idle } => play(file, speed, idle)?

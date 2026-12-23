@@ -4,7 +4,7 @@ the terminal comes back as it was, everything they do gets through, and secrets 
 
     tests/sessions.py path/to/reelterm
 """
-import fcntl, hashlib, json, os, pty, select, signal, struct, sys, tempfile, termios, time
+import fcntl, hashlib, json, os, pty, select, signal, struct, sys, tempfile, termios, time, tty
 
 REELTERM = os.path.abspath(sys.argv[1])
 os.chdir(tempfile.mkdtemp())
@@ -43,7 +43,12 @@ class Terminal:
                 os.execvp(argv[0], argv)
             os.write(tell, struct.pack("i", program))
             code = os.waitstatus_to_exitcode(os.waitpid(program, 0)[1])
-            os._exit(99 if termios.tcgetattr(slave) != before else 128 - code if code < 0 else code)
+            if termios.tcgetattr(slave) != before:
+                code = 99
+            tty.setraw(slave, termios.TCSANOW)
+            if select.select([slave], [], [], 0)[0]:
+                code = 98
+            os._exit(128 - code if code < 0 else code)
         os.close(slave)
         self.pid = struct.unpack("i", os.read(told, 4))[0]
 
@@ -52,6 +57,10 @@ class Terminal:
             self.seen += os.read(self.master, 65536)
         except OSError:
             pass  # The program has gone, and its terminal with it.
+
+    def read_waiting(self):
+        while select.select([self.master], [], [], 0.05)[0]:
+            self.read()
 
     def wait_for(self, text, timeout=10):
         start, end = len(self.seen), time.time() + timeout
@@ -78,6 +87,7 @@ class Terminal:
             if pid:
                 status = os.waitstatus_to_exitcode(status)
                 assert status != 99, "terminal settings changed"
+                assert status != 98, "input left for the shell to read"
                 return status
         raise AssertionError("still running")
 
@@ -139,6 +149,12 @@ def test_command_status():
     assert t.finish() == 7
 
 
+def test_recorded_and_filmed():
+    t = Terminal(REELTERM, "record", "film.y4m", "-c", "echo hi; exit 7")
+    assert t.finish() == 7
+    assert "hi" in output("film.cast") and open("film.y4m", "rb").read(9) == b"YUV4MPEG2"
+
+
 def test_killed_while_recording():
     t = Terminal(REELTERM, "record", "killed.cast")
     t.wait_for("$ ")
@@ -164,6 +180,25 @@ def test_play_restores():
     os.kill(t.pid, signal.SIGINT)
     t.finish()
     assert t.seen.rstrip().endswith(b"\x1b[0 q") and b"\x1b[?25h" in t.seen and b"\x1b[?1049l" in t.seen
+
+
+def test_play_keys():
+    with open("ask.cast", "w") as f:
+        f.write('{"version":2,"width":80,"height":24}\n[0,"o","asks\\u001b[c"]\n[0.3,"o","more"]\n[0.6,"o","end"]\n[900,"o","."]\n')
+    t = Terminal(REELTERM, "play", "ask.cast", "--idle", "900")
+    t.wait_for("asks")
+    t.send("\x1b[?62;22c")  # What a terminal answers.
+    t.wait_for("more")
+    t.send(" ")
+    time.sleep(0.6)
+    t.read_waiting()
+    assert b"end" not in t.seen, "space did not pause"
+    t.send(" ")
+    t.wait_for("end")
+    t.send("\x1b[?62;22c")
+    time.sleep(0.05)
+    t.send("q")
+    assert t.finish() == 0
 
 
 tests = [value for name, value in list(globals().items()) if name.startswith("test_")]

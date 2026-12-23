@@ -5,6 +5,52 @@ namespace reelterm
 /// screen, mouse reporting, bracketed paste, a custom cursor.
 priv const TIDY: str = "\x1b[0m\x1b[?2026l\x1b[?1049l\x1b[?25h\x1b[?1000;1002;1003;1006l\x1b[?2004l\x1b[?1l\x1b>\x1b[0 q\r\n"
 
+/// Milliseconds a terminal may take to answer what the recorded program asked it.
+priv const ANSWERS: i64 = 60
+
+/// Prints the recording in its own time. Space pauses; `q`, escape and ctrl-c stop.
+priv fn perform(reel: Reel, tty: std.os.Fd) needs { std.sys.Poll, std.sys.Signals, std.sys.Fs } fails { std.sys.IoError } {
+    let poller = std.sys.Poll.open()?
+    defer { let _ = try std.sys.Poll.close(mut poller) }
+    let readable = std.sys.Interest.of(.Readable)
+    let signals = std.sys.Signals.open([.Int, .Term, .Hup])?
+    defer { let _ = try signals.close() }
+    if std.sys.Signals.poll_fd(signals) is .Some(fd) { std.sys.Poll.register_fd(mut poller, fd, std.sys.Token { raw: 1 }, readable)? }
+    std.sys.Poll.register_fd(mut poller, tty.borrow(), std.sys.Token { raw: 2 }, readable)?
+    let events: Vec<std.sys.PollEvent> = []
+    let typed = std.bytes.Bytes.new()
+    let began = std.perf.now_ns()
+    let paused: Option<u64> = .None
+    let next: u64 = 0
+    while next < reel.events.len() {
+        let now = paused ?? std.perf.now_ns() - began
+        let due = reel.events[next].at
+        if paused is .None && now >= due {
+            if reel.events[next].what is .Output(text) { std.sys.Fs.write_all(tty, text)? }
+            next += 1
+            continue
+        }
+        std.sys.Poll.wait(mut poller, mut events, if paused is .None { .Some(due - now) } else { .None })?
+        for e in events {
+            if e.token.raw == 1 { return }
+            typed.clear()
+            if std.sys.Fs.read_some(tty, mut typed)? == 0 { return }
+            // Keys come alone. Anything longer is the terminal answering the recording.
+            if typed.len() != 1 { continue }
+            match typed.view_of()[0] {
+                3 | 27 | 'q' => return
+                ' ' => {
+                    if paused is .Some(since) {
+                        began = std.perf.now_ns() - since
+                        paused = .None
+                    } else { paused = .Some(now) }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
 pub fn play(file: str, speed: Option<str>, idle: Option<str>)
     needs { std.sys.Fs, std.sys.Stdio, std.sys.Tty, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Fault } {
     let reel = load(file)?
@@ -13,24 +59,13 @@ pub fn play(file: str, speed: Option<str>, idle: Option<str>)
     if !(rate >= 0.1) || !(pause >= 0.05) { fail Fault { msg: "--speed is at least 0.1 and --idle at least 0.05" } }
     reel.tighten((pause * 1.0e9).to_u64(), rate)
     try {
-        let poller = std.sys.Poll.open()?
-        defer { let _ = try std.sys.Poll.close(mut poller) }
-        let signals = std.sys.Signals.open([.Int, .Term, .Hup])?
-        defer { let _ = try signals.close() }
-        if std.sys.Signals.poll_fd(signals) is .Some(fd) {
-            std.sys.Poll.register_fd(mut poller, fd, std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
-        }
-        defer { let _ = try std.sys.Stdio.write_out(TIDY) }
-        let events: Vec<std.sys.PollEvent> = []
-        let began = std.perf.now_ns()
-        for e in reel.events {
-            loop {
-                let now = std.perf.now_ns() - began
-                if now >= e.at { break }
-                std.sys.Poll.wait(mut poller, mut events, .Some(e.at - now))?
-                if !events.is_empty() { return }
-            }
-            if e.what is .Output(text) { std.sys.Stdio.write_out(text)? }
-        }
-    } catch { _ => {} }
+        let tty = open_terminal()?
+        defer { let _ = try std.sys.Fs.close(move tty) }
+        let saved = std.sys.Tty.raw_mode(tty)?
+        let _ = try perform(reel, tty)
+        let _ = try std.sys.Fs.write_all(tty, TIDY)
+        // Restoring drops unread input, so an answer that came late is not typed into the shell.
+        std.sys.Clock.sleep(std.time.millis(ANSWERS))
+        std.sys.Tty.restore(tty, saved)?
+    } catch { _ => fail Fault { msg: "play needs a terminal" } }
 }

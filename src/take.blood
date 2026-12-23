@@ -109,7 +109,7 @@ priv fn Take.read_line(mut t: Take, number: u64, line: str) fails { Fault } {
             if !(pace > 0.0) { fail needs_arg(number, word, "a number above zero") }
             t.steps.push(Order { number, step: .Pace(pace) })
         }
-        _ => fail Fault { msg: "line $number: there is no command '$word'" }
+        _ => fail Fault { msg: "line $number: there is no command '$word' (it has run, type, key, wait, until, mark, pace, size, shell, env)" }
     }
 }
 
