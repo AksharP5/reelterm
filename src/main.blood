@@ -276,7 +276,9 @@ priv fn do_themes() needs { std.sys.Fs, std.sys.Stdio } fails { Fault } {
 priv fn run(args: Vec<str>) -> u8
     needs { pty.PtySys, std.os.Libc, std.sys.Poll, std.sys.Tty, std.sys.Fs, std.sys.Signals, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks }
     fails { Fault } {
-    let what = cli.parse_versioned<Do>("reelterm", VERSION, args) catch { usage => return cli.report(usage) }
+    // Someone who types only the name wants to know what it does.
+    let words: Vec<str> = if args.is_empty() { ["--help"] } else { args }
+    let what = cli.parse_versioned<Do>("reelterm", VERSION, words) catch { usage => return cli.report(usage) }
     match move what {
         .Record { file, command, take, title, cut, force } => return do_record(file, command, take, title ?? "", cut, force)?
         .Render { file, output, settings, fps, sound, quality, encoder } => do_render(file, output, settings, fps, sound, quality, encoder)?

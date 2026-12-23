@@ -51,6 +51,8 @@ Package {
 }
 ```
 
+Run `blood pkg lock` once before the first build.
+
 The parts, from the recording up:
 
 | Name | What it is |
