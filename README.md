@@ -19,7 +19,7 @@ Reelterm records what your terminal prints, with timing, in a small text file. T
 - **Text as your terminal draws it.** Ligatures, real italics, color emoji and accents, box drawing without gaps, and inline images.
 - **No dead air.** Pauses longer than a second become a second.
 - **Redaction by default.** Common tokens, keys and passwords that show on screen are blocked out of the film from their first letter. Keystrokes are never recorded.
-- **Fast.** The 16-second video above renders in [2.8 seconds at 1080p60 and 9 seconds at 4K60](docs/performance.md) on 16 cloud vCPUs. Recording adds about 40 microseconds to a keystroke.
+- **Fast.** The 16-second video above renders in [3.4 seconds at 1080p60 and 10 seconds at 4K60](docs/performance.md) on 16 cloud vCPUs. Recording adds about 50 microseconds to a keystroke.
 
 Reelterm runs on Linux and macOS, and is written in [Blood](https://github.com/anomalyco/blood).
 
@@ -54,7 +54,7 @@ reelterm record demo.mp4
 ```
 recording to demo.cast; type exit to finish
 saved demo.cast
-demo.mp4: 15.9 s at 1920x1080, made in 2.7 s
+demo.mp4: 15.9 s at 1920x1080, made in 3.4 s
 ```
 
 Don't like it? The session is safe in `demo.cast`, so change your mind:
