@@ -1,21 +1,64 @@
 #!/bin/sh
 # Builds the archive a release offers for this machine, in dist/. The build runs on any CPU of its
 # kind, and on Linux with glibc 2.34 or newer when it is built on Debian 12.
+#
+# Blood has no compiler for Windows or Intel Macs, but it can write LLVM IR for them anywhere else:
+#
+#   BLOOD_CPU=generic blood build reelterm.main --emit ir --target windows-x64 -o ir   (or macos-x64)
+#
+# There, pass that directory: `tools/package ir`. It needs Clang, and on Windows Git Bash, lld and
+# the Visual C++ build tools.
 set -eu
+ir=${1:+$(cd "$1" && pwd)}
 cd "$(dirname "$0")/.."
+exe=
 case "$(uname -s) $(uname -m)" in
   'Linux x86_64') name=reelterm-linux-x64 ;;
   'Linux aarch64') name=reelterm-linux-arm64 ;;
   'Darwin arm64') name=reelterm-macos-arm64 ;;
+  'Darwin x86_64') name=reelterm-macos-x64 ;;
+  MINGW*' x86_64') name=reelterm-windows-x64 exe=.exe ;;
   *) echo "package: no release is built for $(uname -s) $(uname -m)" >&2; exit 1 ;;
 esac
 out=dist/$name
 rm -rf "$out"
-mkdir -p "$out/completions" "$out/licenses"
-# Compact relocations need a glibc newer than Ubuntu 22.04 has.
-BLOOD_CPU=generic BLOOD_NO_RELR=1 blood build reelterm.main -o "$out/reelterm"
-for shell in bash zsh fish; do "$out/reelterm" --completions $shell > "$out/completions/reelterm.$shell"; done
+mkdir -p "$out/licenses"
+if [ -z "$ir" ]; then
+  # Compact relocations need a glibc newer than Ubuntu 22.04 has.
+  BLOOD_CPU=generic BLOOD_NO_RELR=1 blood build reelterm.main -o "$out/reelterm"
+elif [ -z "$exe" ]; then
+  # Every trap names the function it is in, relative to itself, and Intel Macs can only do that
+  # within one object file: https://github.com/anomalyco/blood/issues/179. So each file gets its own
+  # copy of the names it uses.
+  grep -h '^@\.fn_.* = hidden' "$ir"/*.ll > "$ir/names"
+  for f in "$ir"/*.ll; do
+    awk 'FNR == NR { names[$1] = substr($0, index($0, "constant")); next }
+      / = external hidden constant i8$/ && $1 in names { print $1 " = private unnamed_addr " names[$1]; next }
+      { print }' "$ir/names" "$f" > "$ir/named"
+    mv "$ir/named" "$f"
+  done
+  sh "$ir/bootstrap.sh"
+  mv "$ir/blood0" "$out/reelterm"
+else
+  # As the bootstrap.ps1 beside it does, but on every core, and with the C runtime inside, so that
+  # nothing else has to be installed.
+  flags=$(sed -n 's/^cflags: //p' "$ir/MANIFEST.txt" | sed 's/-fms-runtime-lib=dll/-fms-runtime-lib=static/')
+  mkdir -p "$ir/obj"
+  (cd "$ir" && ls ./*.ll | xargs -P "$(nproc)" -I {} clang -c $flags {} -o obj/{}.obj && ls obj/*.obj > objects)
+  # Git Bash would take /Brepro and the like for paths.
+  (cd "$ir" && MSYS_NO_PATHCONV=1 clang -fms-runtime-lib=static -fuse-ld=lld -Wl,/Brepro -Wl,/STACK:8388608 -Wl,/OPT:REF -Wl,/OPT:SAFEICF -Wl,/DEBUG:NONE \
+    --target=x86_64-pc-windows-msvc -o reelterm.exe @objects -lkernel32 -lsynchronization -lbcrypt -lws2_32 -llegacy_stdio_definitions)
+  mv "$ir/reelterm.exe" "$out"
+fi
 cp LICENSE README.md "$out"
 cp fonts/*-OFL.txt "$out/licenses"
+if [ -n "$exe" ]; then
+  # Windows' own tar writes zip files; the one in Git Bash does not.
+  (cd dist && "$SYSTEMROOT/System32/tar.exe" -a -c -f "$name.zip" "$name")
+  echo "$out.zip"
+  exit
+fi
+mkdir "$out/completions"
+for shell in bash zsh fish; do "$out/reelterm" --completions $shell > "$out/completions/reelterm.$shell"; done
 tar -czf "$out.tar.gz" -C dist "$name"
 echo "$out.tar.gz"

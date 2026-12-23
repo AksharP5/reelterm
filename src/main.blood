@@ -107,7 +107,7 @@ priv fn free_name() -> str needs { std.sys.Fs } {
 }
 
 priv fn do_record(file: Option<str>, command: Option<str>, take: Option<str>, title: str, cut: Option<str>, force: bool) -> u8
-    needs { pty.PtySys, std.os.Libc, std.sys.Poll, std.sys.Tty, std.sys.Fs, std.sys.Signals, std.sys.Env, std.sys.Stdio, std.sys.Process, std.tasks.Tasks } fails { Fault } {
+    needs { WinConsole, pty.PtySys, std.os.Libc, std.sys.Poll, std.sys.Tty, std.sys.Fs, std.sys.Signals, std.sys.Env, std.sys.Stdio, std.sys.Process, std.tasks.Tasks } fails { Fault } {
     let wanted = if file is .Some(name) { name.clone() } else { free_name() }
     let film = film_ending(wanted)
     let path = if film is .Some(ending) { "${wanted[..wanted.len() - ending.len()].clone()}.cast" } else { wanted.clone() }
@@ -124,9 +124,8 @@ priv fn do_record(file: Option<str>, command: Option<str>, take: Option<str>, ti
         let t = Take.parse(text) catch { Fault { msg } => fail Fault { msg: "$script: $msg" } }
         t.perform(path, title) catch { Fault { msg } => fail Fault { msg: "$script: $msg" } }
     } else {
-        let words: Vec<str> = if command is .Some(line) { ["/bin/sh", "-c", line.clone()] } else { [] }
         if command is .None { say("recording to $path; type exit to finish") }
-        let ended = record(RecordOptions { path: path.clone(), command: move words, title: title.clone() })?
+        let ended = record(RecordOptions { path: path.clone(), command: command.clone(), title: title.clone() })?
         // A recorded command's own result matters to whatever ran us; how a shell was left does not.
         if command.is_some() {
             status = match ended {
@@ -142,7 +141,7 @@ priv fn do_record(file: Option<str>, command: Option<str>, take: Option<str>, ti
 }
 
 priv fn do_render(file: str, output: Option<str>, s: Settings, fps: Option<u64>, sound: bool, quality: Option<u64>, encoder: Option<str>)
-    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Fault } {
+    needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Fault } {
     let path = output ?? beside(file, ".mp4")
     let raw = path == "-" || path.ends_with(".y4m")
     let gif = path.ends_with(".gif")
@@ -159,11 +158,11 @@ priv fn do_render(file: str, output: Option<str>, s: Settings, fps: Option<u64>,
     if raw {
         write_y4m(mut film, path)?
     } else {
-        let live = std.sys.Stdio.is_tty(2)
+        let live = std.sys.Stdio.is_tty(2) && std.sys.enable_vt_fd(2)
         let total = film.frames
         let shown: u64 = 101
         // Away from the film, so that a render stopped halfway leaves nothing beside it.
-        let wav = "${std.sys.Env.var("TMPDIR") ?? "/tmp"}/reelterm-${std.sys.Process.pid()}.wav"
+        let wav = "${scratch_dir()}/reelterm-${std.sys.Process.pid()}.wav"
         let codec = if encoder is .Some(name) { name.clone() } else { find_encoder(path)? }
         // A stand-in for the usual encoder may not play everywhere, so say which it was.
         if encoder is .None && codec != "gif" && codec != "libx264" && codec != "libvpx-vp9" { how = " by $codec" }
@@ -201,7 +200,7 @@ priv fn write_y4m(mut film: Film, path: str) needs { std.sys.Fs, std.sys.Stdio, 
 }
 
 priv fn do_still(file: str, at: Option<str>, output: Option<str>, s: Settings)
-    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Fault } {
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Fault } {
     let path = output ?? beside(file, ".png")
     let cut = if s.cut is .Some(c) { load_cut(c)? } else { Cut {} }
     let film = plan(file, s, cut, 60, "1080p", .Rgb)?
@@ -256,9 +255,10 @@ priv fn do_info(file: str) needs { std.sys.Fs, std.sys.Stdio } fails { Fault } {
     for e in reel.events { if e.what is .Mark(label) { print("marker    ${seconds(e.at)} s  $label") } }
 }
 
-priv fn do_themes() needs { std.sys.Fs, std.sys.Stdio } fails { Fault } {
+priv fn do_themes() needs { std.os.Libc, std.sys.Fs, std.sys.Stdio } fails { Fault } {
+    let colored = std.sys.Stdio.is_tty(1) && std.sys.enable_vt_fd(1)
     for name in theme_names() {
-        if !std.sys.Stdio.is_tty(1) {
+        if !colored {
             print(name)
             continue
         }
@@ -274,7 +274,7 @@ priv fn do_themes() needs { std.sys.Fs, std.sys.Stdio } fails { Fault } {
 }
 
 priv fn run(args: Vec<str>) -> u8
-    needs { pty.PtySys, std.os.Libc, std.sys.Poll, std.sys.Tty, std.sys.Fs, std.sys.Signals, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks }
+    needs { WinConsole, pty.PtySys, std.os.Libc, std.sys.Poll, std.sys.Tty, std.sys.Fs, std.sys.Signals, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks }
     fails { Fault } {
     // Someone who types only the name wants to know what it does.
     let words: Vec<str> = if args.is_empty() { ["--help"] } else { args }
@@ -292,7 +292,7 @@ priv fn run(args: Vec<str>) -> u8
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.os.Libc, pty.PtySys, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, WinConsole, std.tasks.PoolTasks } {
         std.sys.Process.ignore_sigpipe()
         run(std.os.args()) catch {
             Fault { msg } => {

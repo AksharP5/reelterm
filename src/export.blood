@@ -61,7 +61,12 @@ priv fn ask_ffmpeg(args: [str]) -> Option<str> needs { std.sys.Process } {
 /// encoders that only work once a codec is installed, so a second choice is tried before it is used.
 pub fn find_encoder(path: str) -> str needs { std.sys.Process } fails { Fault } {
     let .Some(list) = ask_ffmpeg(["-v", "error", "-encoders"]) else {
-        fail Fault { msg: "cannot run ffmpeg, which writes the video; install it, or render to .y4m" }
+        let how = match std.os.target() {
+            .Windows => ": winget install ffmpeg"
+            .MacOs => ": brew install ffmpeg"
+            _ => ""
+        }
+        fail Fault { msg: "cannot run ffmpeg, which writes the video; install it$how" }
     }
     if path.ends_with(".gif") { return "gif" }
     let choices: Vec<str> = if path.ends_with(".webm") { ["libvpx-vp9", "libsvtav1"] } else { ["libx264", "h264_videotoolbox", "libopenh264", "libsvtav1", "libvpx-vp9"] }

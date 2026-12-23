@@ -348,11 +348,12 @@ priv fn Stage.hang(mut s: Stage, t: vt.Terminal) -> (u64, u64) {
 }
 
 /// Brings the picture up to date with `t`, repainting only the text rows that differ. `masks` has
-/// one entry per cell, set where a secret must not show; empty means none.
-pub fn Stage.show(mut s: Stage, t: vt.Terminal, masks: [bool]) needs { std.tasks.Tasks } {
+/// one entry per cell, set where a secret must not show; empty means none. With `hold` the cursor
+/// stays where it was last drawn.
+pub fn Stage.show(mut s: Stage, t: vt.Terminal, masks: [bool], hold: bool) needs { std.tasks.Tasks } {
     if t.rows() != s.rows || t.cols() != s.cols { s.dress(t.cols(), t.rows()) }
-    let cursor = t.cursor()
-    cursor.visible = cursor.visible && t.modes().cursor_visible
+    let cursor = if hold { s.cursor } else { t.cursor() }
+    if !hold { cursor.visible = cursor.visible && t.modes().cursor_visible }
     if cursor != s.cursor {
         if s.cursor.row < s.rows { s.stale[s.cursor.row] = true }
         if cursor.row < s.rows { s.stale[cursor.row] = true }

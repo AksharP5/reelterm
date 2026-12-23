@@ -12,8 +12,7 @@ pub struct Font {
     priv loca_long: bool
     priv hmtx: u64
     priv metrics: u64
-    priv cmap: u64
-    priv cmap_wide: bool
+    priv letters: Letters
     /// What text joins, and what the characters of one cell join.
     priv signs: Shaper
     priv clusters: Shaper
@@ -50,7 +49,7 @@ pub struct Place {
 }
 
 @inline
-priv fn u16_at(d: [u8], at: u64) -> u64 {
+pub fn u16_at(d: [u8], at: u64) -> u64 {
     if at + 2 > d.len() { return 0 }
     (d[at].to_u64() << 8) | d[at + 1].to_u64()
 }
@@ -61,7 +60,7 @@ priv fn i16_at(d: [u8], at: u64) -> i64 { u16_at(d, at).to_i16().to_i64() }
 @inline
 priv fn u32_at(d: [u8], at: u64) -> u64 { (u16_at(d, at) << 16) | u16_at(d, at + 2) }
 
-priv fn table(d: [u8], dir: u64, tag: [u8]) -> u64 {
+pub fn table(d: [u8], dir: u64, tag: [u8]) -> u64 {
     for i in 0..u16_at(d, dir + 4) {
         let at = dir + 12 + i * 16
         if at + 16 <= d.len() && d[at..at + 4].eq(tag) { return u32_at(d, at + 8) }
@@ -69,9 +68,32 @@ priv fn table(d: [u8], dir: u64, tag: [u8]) -> u64 {
     0
 }
 
-pub fn Font.parse(move data: Vec<u8>) -> Font fails { Fault } {
+/// How many typefaces a file holds. Only collections hold more than one.
+pub fn typefaces(d: [u8]) -> u64 { if d.len() >= 16 && d[0..4].eq(b"ttcf") { std.num.min(u32_at(d, 8), 64) } else { 1 } }
+
+/// Where the tables of one typeface are listed.
+pub fn typeface(d: [u8], index: u64) -> u64 { if d.len() >= 16 && d[0..4].eq(b"ttcf") { u32_at(d, 12 + index * 4) } else { 0 } }
+
+/// Which glyph draws which character.
+@derive(Copy)
+pub struct Letters { at: u64 = 0, wide: bool = false }
+
+pub fn Letters.find(d: [u8], cmap: u64) -> Letters {
+    let found = Letters {}
+    if cmap == 0 { return found }
+    for i in 0..u16_at(d, cmap + 2) {
+        let at = cmap + u32_at(d, cmap + 8 + i * 8)
+        let format = u16_at(d, at)
+        if format == 12 { found = Letters { at, wide: true } }
+        if format == 4 && !found.wide { found.at = at }
+    }
+    found
+}
+
+/// Reads typeface number `index` of a font file.
+pub fn Font.parse(move data: Vec<u8>, index: u64) -> Font fails { Fault } {
     let d = data.view_of()
-    let dir: u64 = if d.len() >= 16 && d[0..4].eq(b"ttcf") { u32_at(d, 12) } else { 0 }
+    let dir = typeface(d, index)
     let glyf = table(d, dir, b"glyf")
     let head = table(d, dir, b"head")
     let hhea = table(d, dir, b"hhea")
@@ -81,16 +103,9 @@ pub fn Font.parse(move data: Vec<u8>) -> Font fails { Fault } {
     let pictures = find_pictures(d, table(d, dir, b"CBLC"), table(d, dir, b"CBDT"), table(d, dir, b"sbix"))
     if glyf == 0 && cff.is_none() && pictures is .None { fail Fault { msg: "not a font Reelterm can read" } }
     if head == 0 || hhea == 0 || cmap == 0 { fail Fault { msg: "a required font table is missing" } }
-    let sub: u64 = 0
-    let wide = false
-    for i in 0..u16_at(d, cmap + 2) {
-        let at = cmap + u32_at(d, cmap + 8 + i * 8)
-        let format = u16_at(d, at)
-        if format == 12 { sub = at; wide = true }
-        if format == 4 && !wide { sub = at }
-    }
+    let letters = Letters.find(d, cmap)
     let units = u16_at(d, head + 18)
-    if sub == 0 || units == 0 { fail Fault { msg: "the font has no Unicode character map" } }
+    if letters.at == 0 || units == 0 { fail Fault { msg: "the font has no Unicode character map" } }
     let glyphs = u16_at(d, table(d, dir, b"maxp") + 4)
     let gsub = table(d, dir, b"GSUB")
     Font {
@@ -104,8 +119,7 @@ pub fn Font.parse(move data: Vec<u8>) -> Font fails { Fault } {
         loca_long: u16_at(d, head + 50) != 0
         hmtx: table(d, dir, b"hmtx")
         metrics: u16_at(d, hhea + 34)
-        cmap: sub
-        cmap_wide: wide
+        letters
         glyphs
         units: units.to_f32()
         ascent: i16_at(d, hhea + 4).to_f32()
@@ -115,15 +129,17 @@ pub fn Font.parse(move data: Vec<u8>) -> Font fails { Fault } {
 }
 
 /// The glyph for `cp`, or 0 (the font's "missing" box) when it has none.
-pub fn Font.glyph(f: Font, cp: u32) -> u64 {
-    let d = f.data.view_of()
+pub fn Font.glyph(f: Font, cp: u32) -> u64 { f.letters.glyph(f.data, cp) }
+
+pub fn Letters.glyph(l: Letters, d: [u8], cp: u32) -> u64 {
+    if l.at == 0 { return 0 }
     let c = cp.to_u64()
-    if f.cmap_wide {
+    if l.wide {
         let lo: u64 = 0
-        let hi = std.num.min(u32_at(d, f.cmap + 12), d.len() / 12)
+        let hi = std.num.min(u32_at(d, l.at + 12), d.len() / 12)
         while lo < hi {
             let mid = (lo + hi) / 2
-            let at = f.cmap + 16 + mid * 12
+            let at = l.at + 16 + mid * 12
             if c < u32_at(d, at) { hi = mid } else if c > u32_at(d, at + 4) { lo = mid + 1 } else {
                 return u32_at(d, at + 8) + c - u32_at(d, at)
             }
@@ -131,8 +147,8 @@ pub fn Font.glyph(f: Font, cp: u32) -> u64 {
         return 0
     }
     if c > 0xffff { return 0 }
-    let seg = u16_at(d, f.cmap + 6)
-    let ends = f.cmap + 14
+    let seg = u16_at(d, l.at + 6)
+    let ends = l.at + 14
     for i in 0..seg / 2 {
         if c > u16_at(d, ends + i * 2) { continue }
         let start = u16_at(d, ends + seg + 2 + i * 2)

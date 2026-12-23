@@ -1,0 +1,306 @@
+/// The terminal Reelterm runs in: its size, the keys typed into it, and what is printed to it.
+/// POSIX has all of this in `std`. On Windows `std` has neither the size of the window nor keys as
+/// escape sequences, and a pseudoconsole cannot be waited on, so those calls are made here.
+namespace reelterm
+
+@target(os: "windows")
+pub extern service WinConsole {
+    fn create_file(name: WinName, access: u32, share: u32, security: Option<WinPtr>, how: u32, flags: u32, template: u64) -> u64 = "CreateFileA";
+    fn close_handle(handle: u64) -> i32 = "CloseHandle";
+    fn get_mode(handle: u64, mut mode: u32) -> i32 = "GetConsoleMode";
+    fn set_mode(handle: u64, mode: u32) -> i32 = "SetConsoleMode";
+    fn get_code_page() -> u32 = "GetConsoleOutputCP";
+    fn set_code_page(page: u32) -> i32 = "SetConsoleOutputCP";
+    fn get_buffer_info(handle: u64, mut info: std.sys.WinConsoleScreenBufferInfo) -> i32 = "GetConsoleScreenBufferInfo";
+    fn count_input(handle: u64, mut count: u32) -> i32 = "GetNumberOfConsoleInputEvents";
+    fn read_input(handle: u64, mut records: WinRecords, len: u32, mut got: u32) -> i32 = "ReadConsoleInputW";
+    fn flush_input(handle: u64) -> i32 = "FlushConsoleInputBuffer";
+    fn write_file(handle: Option<WinPtr>, @ptr bytes: [u8], len: u32, mut written: u32, overlapped: Option<WinPtr>) -> i32 = "WriteFile";
+    fn peek_pipe(pipe: u64, buffer: Option<WinPtr>, len: u32, got: Option<WinPtr>, mut waiting: u32, left: Option<WinPtr>) -> i32 = "PeekNamedPipe";
+    fn create_timer(security: Option<WinPtr>, name: Option<WinPtr>, flags: u32, access: u32) -> u64 = "CreateWaitableTimerExW";
+    fn set_timer(timer: u64, due: WinDue, period: i32, routine: Option<WinPtr>, arg: Option<WinPtr>, resume: i32) -> i32 = "SetWaitableTimer";
+    fn wait_for_any(count: u32, handles: WinPair, all: i32, ms: u32) -> u32 = "WaitForMultipleObjects";
+}
+
+/// A pointer or handle that may be null. The private field is what has it passed as itself.
+@derive(Copy)
+@repr(transparent)
+pub struct WinPtr { priv addr: u64 }
+
+@derive(Copy)
+@repr(C)
+pub struct WinName { bytes: [u8; 8] }
+
+@derive(Copy)
+@repr(C)
+pub struct WinDue { ticks: i64 }
+
+@derive(Copy)
+@repr(C)
+pub struct WinPair { a: u64, b: u64 }
+
+@derive(Copy)
+@repr(C)
+pub struct WinRecords { items: [std.sys.WinInputRecord; 32] }
+
+priv const WIN_READ_WRITE: u32 = 0xC000_0000
+priv const WIN_UTF8: u32 = 65001
+/// Mouse and keys arrive as escape sequences, and selecting text no longer freezes the program.
+priv const WIN_RAW_INPUT: u32 = 0x0200 | 0x0080
+/// Escape sequences work, and a line feed only moves down, as on any other terminal.
+priv const WIN_RAW_OUTPUT: u32 = 0x0001 | 0x0002 | 0x0004 | 0x0008
+/// How often a pseudoconsole is looked at for output, in units of 100 ns.
+priv const WIN_LOOK_EVERY: i64 = 20_000
+
+priv enum Device {
+    Posix(std.os.Fd)
+    Windows { input: u64, output: u64, timer: u64 }
+}
+
+/// How the terminal was set up before we changed it.
+priv enum Before {
+    Posix(std.sys.TtyMode)
+    Windows { input: u32, output: u32, page: u32 }
+}
+
+pub struct Console {
+    priv device: Device
+    priv before: Option<Before> = .None
+    /// The first half of a character Windows sent in two.
+    priv half: u32 = 0
+}
+
+/// What there is to do after waiting.
+@derive(Copy)
+pub struct Ready { pub keys: bool = false, pub child: bool = false, pub stop: bool = false }
+
+priv fn no_console() -> std.sys.IoError { std.sys.io_of(std.os.ENOTTY, "console") }
+
+priv fn win_open(name: [u8; 8]) -> u64 needs { WinConsole } fails { std.sys.IoError } {
+    if !(std.os.target() is .Windows) { fail no_console() }
+    let handle = WinConsole.create_file(WinName { bytes: name }, WIN_READ_WRITE, 3, .None, 3, 0, 0)
+    if handle == std.os.WIN_INVALID_HANDLE { fail no_console() }
+    handle
+}
+
+pub fn Console.open() -> Console needs { WinConsole, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if std.os.target() is .Windows {
+        let input = win_open(['C', 'O', 'N', 'I', 'N', '$', 0, 0])?
+        let output = win_open(['C', 'O', 'N', 'O', 'U', 'T', '$', 0])?
+        // Ordinary waits on Windows are rounded up to 16 ms; this timer is exact.
+        let timer = WinConsole.create_timer(.None, .None, 2, 0x1F_0003)
+        return Console { device: .Windows { input, output, timer } }
+    }
+    // macOS cannot wait for input on `/dev/tty`, only on the terminal itself, so a standard stream
+    // that is one comes first.
+    for i in 0..3i32 {
+        if !std.sys.Stdio.is_tty(i) { continue }
+        if (try std.sys.Fs.open("/dev/fd/$i", .ReadWrite)).ok() is .Some(tty) { return Console { device: .Posix(move tty) } }
+    }
+    Console { device: .Posix(std.sys.Fs.open("/dev/tty", .ReadWrite)?) }
+}
+
+pub fn Console.size(c: Console) -> std.sys.Winsize needs { WinConsole, std.sys.Tty } fails { std.sys.IoError } {
+    match c.device {
+        .Posix(tty) => std.sys.Tty.winsize(tty)?
+        .Windows { output, .. } => {
+            if !(std.os.target() is .Windows) { fail no_console() }
+            let info = std.sys.WinConsoleScreenBufferInfo { size_x: 0, size_y: 0, cur_x: 0, cur_y: 0, attrs: 0, win_left: 0, win_top: 0, win_right: 0, win_bottom: 0, max_x: 0, max_y: 0 }
+            if WinConsole.get_buffer_info(output, mut info) == 0 { fail no_console() }
+            let cols = std.num.max(info.win_right.to_i32() - info.win_left.to_i32() + 1, 0)
+            let rows = std.num.max(info.win_bottom.to_i32() - info.win_top.to_i32() + 1, 0)
+            std.sys.Winsize { rows: rows.to_u16(), cols: cols.to_u16(), x_pixels: 0, y_pixels: 0 }
+        }
+    }
+}
+
+/// Hands every key to us as it is typed, until `close`.
+pub fn Console.raw(mut c: Console) needs { WinConsole, std.sys.Tty } fails { std.sys.IoError } {
+    c.before = .Some(match c.device {
+        .Posix(tty) => .Posix(std.sys.Tty.raw_mode(tty)?)
+        .Windows { input, output, .. } => {
+            if !(std.os.target() is .Windows) { fail no_console() }
+            let was_in: u32 = 0
+            let was_out: u32 = 0
+            if WinConsole.get_mode(input, mut was_in) == 0 || WinConsole.get_mode(output, mut was_out) == 0 { fail no_console() }
+            let page = WinConsole.get_code_page()
+            if WinConsole.set_mode(output, WIN_RAW_OUTPUT) == 0 { fail no_console() }
+            if WinConsole.set_mode(input, WIN_RAW_INPUT) == 0 {
+                let _ = WinConsole.set_mode(output, was_out)
+                fail no_console()
+            }
+            let _ = WinConsole.set_code_page(WIN_UTF8)
+            .Windows { input: was_in, output: was_out, page }
+        }
+    })
+}
+
+/// Puts the terminal back as it was. Keys nobody read are dropped, so that a late answer from the
+/// terminal is not typed into the shell.
+pub fn Console.close(move c: Console) needs { WinConsole, std.sys.Tty, std.sys.Fs } fails { std.sys.IoError } {
+    let Console { device, before, .. } = c
+    match move device {
+        .Posix(tty) => {
+            let restored = try { if before is .Some(.Posix(mode)) { std.sys.Tty.restore(tty, mode)? } }
+            std.sys.Fs.close(move tty)?
+            restored?
+        }
+        .Windows { input, output, timer } => {
+            if !(std.os.target() is .Windows) { return }
+            if before is .Some(.Windows { input: was_in, output: was_out, page }) {
+                let _ = WinConsole.flush_input(input)
+                let _ = WinConsole.set_mode(input, was_in)
+                let _ = WinConsole.set_mode(output, was_out)
+                let _ = WinConsole.set_code_page(page)
+            }
+            for handle in [input, output, timer] { let _ = WinConsole.close_handle(handle) }
+        }
+    }
+}
+
+pub fn Console.write(c: Console, bytes: [u8]) needs { WinConsole, std.sys.Fs } fails { std.sys.IoError } {
+    match c.device {
+        .Posix(tty) => std.sys.Fs.write_all(tty, bytes)?
+        .Windows { output, .. } => {
+            if !(std.os.target() is .Windows) { fail no_console() }
+            let at: u64 = 0
+            while at < bytes.len() {
+                let part = bytes[at..std.num.min(at + 32_768, bytes.len())]
+                let written: u32 = 0
+                if WinConsole.write_file(.Some(WinPtr { addr: output }), part, part.len().to_u32(), mut written, .None) == 0 { fail no_console() }
+                at += written.to_u64()
+            }
+        }
+    }
+}
+
+/// Adds what was typed to `into`, and says whether the terminal is still there.
+pub fn Console.read(mut c: Console, mut into: std.bytes.Bytes) -> bool needs { WinConsole, std.sys.Fs } fails { std.sys.IoError } {
+    match c.device {
+        .Posix(tty) => std.sys.Fs.read_some(tty, mut into)? > 0
+        .Windows { input, .. } => {
+            if !(std.os.target() is .Windows) { return false }
+            loop {
+                let count: u32 = 0
+                if WinConsole.count_input(input, mut count) == 0 { return false }
+                if count == 0 { return true }
+                let blank = std.sys.WinInputRecord { event_type: 0, pad: 0, d0: 0, d1: 0, d2: 0, d3: 0 }
+                let records = WinRecords { items: [blank; 32] }
+                let got: u32 = 0
+                if WinConsole.read_input(input, mut records, 32, mut got) == 0 { return false }
+                for i in 0..got.to_u64() { typed_key(records.items[i], mut c.half, mut into) }
+            }
+        }
+    }
+}
+
+/// The text of one Windows key press. A key held with alt while its number is typed is only known
+/// once alt is let go.
+priv fn typed_key(r: std.sys.WinInputRecord, mut half: u32, mut into: std.bytes.Bytes) {
+    let unit = r.d2 >> 16
+    let alt_code = r.d1 >> 16 == 0x12
+    if r.event_type != std.sys.WIN_KEY_EVENT || unit == 0 || (r.d0 == 0 && !alt_code) { return }
+    if unit >= 0xD800 && unit < 0xDC00 {
+        half = unit
+        return
+    }
+    let whole = if unit >= 0xDC00 && unit < 0xE000 { ((half & 0x3FF) << 10 | (unit & 0x3FF)) + 0x1_0000 } else { unit }
+    half = 0
+    for _ in 0..std.num.max(r.d1 & 0xFFFF, 1) { into.push_str(std.text.from_scalar(whole)) }
+}
+
+/// Waits on the terminal, a program running in a PTY, and requests to stop.
+pub struct Watch {
+    priv poller: Option<std.sys.Poller>
+    priv events: Vec<std.sys.PollEvent> = []
+    priv signals: std.sys.SignalWatcher
+    priv child: Option<pty.WaitHandle>
+    priv writing: bool = false
+}
+
+priv const TTY: u64 = 1
+priv const CHILD: u64 = 2
+priv const SIGNAL: u64 = 3
+
+/// Signals are held from here on. A program started earlier does not inherit that.
+pub fn Watch.open(c: Console, child: Option<pty.WaitHandle>) -> Watch
+    needs { std.os.Libc, std.sys.Poll, std.sys.Signals } fails { std.sys.IoError } {
+    let signals = std.sys.Signals.open([.Term, .Hup, .Int])?
+    errdefer { let _ = try signals.close() }
+    let .Posix(tty) = c.device else { return Watch { poller: .None, signals: move signals, child } }
+    let poller = std.sys.Poll.open()?
+    errdefer { let _ = try std.sys.Poll.close(mut poller) }
+    let readable = std.sys.Interest.of(.Readable)
+    std.sys.Poll.register_fd(mut poller, tty.borrow(), std.sys.Token { raw: TTY }, readable)?
+    if posix_fd(child) is .Some(fd) {
+        std.os.fcntl_nonblocking(fd, true) catch { std.os.Errno { code } => fail std.sys.io_of(code, "pty") }
+        std.sys.Poll.register(mut poller, fd, std.sys.Token { raw: CHILD }, readable)?
+    }
+    if std.sys.Signals.poll_fd(signals) is .Some(fd) {
+        std.sys.Poll.register_fd(mut poller, fd, std.sys.Token { raw: SIGNAL }, readable)?
+    }
+    Watch { poller: .Some(move poller), signals: move signals, child }
+}
+
+pub fn Watch.close(move w: Watch) needs { std.sys.Poll, std.sys.Signals } {
+    let Watch { poller, signals, .. } = w
+    if move poller is .Some(p) { let _ = try std.sys.Poll.close(mut p) }
+    let _ = try signals.close()
+}
+
+/// Waits up to `span` nanoseconds, or without end. While `writing`, room in the program's input
+/// also ends the wait.
+pub fn Watch.wait(mut w: Watch, c: Console, writing: bool, span: Option<u64>) -> Ready
+    needs { WinConsole, std.sys.Poll, std.sys.Signals } fails { std.sys.IoError } {
+    let ready = Ready {}
+    if c.device is .Windows { input, timer, .. } {
+        let until = std.perf.now_ns() + (span ?? 1u64 << 62)
+        loop {
+            ready.stop = std.sys.Signals.try_recv(w.signals)?.is_some()
+            ready.keys = win_waiting(input)
+            if w.child is .Some(.WindowsPipe(pipe)) { ready.child = win_has_output(pipe) }
+            if ready.stop || ready.keys || ready.child || writing { return ready }
+            if std.perf.now_ns() >= until {
+                // A pseudoconsole stays open after its program ends, which only reading finds out.
+                ready.child = w.child.is_some()
+                return ready
+            }
+            win_pause(input, timer)
+        }
+    }
+    let .Some(poller) = w.poller else { fail no_console() }
+    if writing != w.writing && posix_fd(w.child) is .Some(fd) {
+        // Ask for room only while something waits for it, or an idle PTY would wake us forever.
+        w.writing = writing
+        let readable = std.sys.Interest.of(.Readable)
+        std.sys.Poll.modify(mut poller, fd, std.sys.Token { raw: CHILD }, if writing { readable.with(.Writable) } else { readable })?
+    }
+    std.sys.Poll.wait(mut poller, mut w.events, span)?
+    for e in w.events {
+        if e.token.raw == SIGNAL { ready.stop = true }
+        if e.token.raw == TTY { ready.keys = true }
+        if e.token.raw == CHILD && (e.readable || e.hangup) { ready.child = true }
+    }
+    ready
+}
+
+priv fn posix_fd(child: Option<pty.WaitHandle>) -> Option<i32> { if child is .Some(h) { h.as_raw_fd() } else { .None } }
+
+priv fn win_waiting(input: u64) -> bool needs { WinConsole } {
+    if !(std.os.target() is .Windows) { return false }
+    let count: u32 = 0
+    WinConsole.count_input(input, mut count) != 0 && count > 0
+}
+
+/// Whether reading the pipe would answer at once: it has something, or it has closed.
+priv fn win_has_output(pipe: u64) -> bool needs { WinConsole } {
+    if !(std.os.target() is .Windows) { return false }
+    let waiting: u32 = 0
+    WinConsole.peek_pipe(pipe, .None, 0, .None, mut waiting, .None) == 0 || waiting > 0
+}
+
+priv fn win_pause(input: u64, timer: u64) needs { WinConsole } {
+    if !(std.os.target() is .Windows) { return }
+    let _ = WinConsole.set_timer(timer, WinDue { ticks: -WIN_LOOK_EVERY }, 0, .None, .None, 0)
+    let _ = WinConsole.wait_for_any(2, WinPair { a: input, b: timer }, 0, 10)
+}

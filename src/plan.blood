@@ -71,7 +71,7 @@ priv fn load_part(path: str, s: Settings) -> Reel needs { std.sys.Fs } fails { F
 
 /// Checks every setting and makes the film. `default_size` applies when nothing names one.
 pub fn plan(path: str, s: Settings, cut: Cut, fps: u64, default_size: str, space: Space) -> Film
-    needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Fault } {
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Fault } {
     let idle = flag_number(s.idle, "idle", cut.idle, 1.0)?
     let speed = flag_number(s.speed, "speed", cut.speed, 1.0)?
     let zoom = flag_number(s.zoom, "zoom", cut.zoom, 1.6)?
