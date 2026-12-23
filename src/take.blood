@@ -9,6 +9,7 @@
 ///     key tab             press a key: enter, tab, up, ctrl-c, ... `key down 3` repeats
 ///     wait 1.5            seconds
 ///     until 12 passed     wait for a pattern in what appeared since the last key
+///     patience 300        how long until waits before the take has failed, 60 unless it says
 ///     mark fixed          name this moment
 ///     pace 1.4            type this much faster from here on
 namespace reelterm
@@ -18,6 +19,7 @@ priv enum Step {
     Press { bytes: str, times: u64 }
     Wait(u64)
     Until { pattern: regex.Matcher, text: str }
+    Patience(u64)
     Mark(str)
     Pace(f64)
 }
@@ -32,7 +34,7 @@ pub struct Take {
     priv steps: Vec<Order> = []
 }
 
-/// How long `until` waits before the take has failed.
+/// How long `until` waits unless the take says.
 priv const PATIENCE: u64 = 60 * SECOND
 /// The pause between finishing a line and entering it.
 priv const BEFORE_ENTER: u64 = 320 * MILLI
@@ -103,13 +105,17 @@ priv fn Take.read_line(mut t: Take, number: u64, line: str) fails { Fault } {
             let pattern = regex.Matcher.compile(rest, regex.CompileOptions { budget: .Runtime }) catch { _ => fail needs_arg(number, word, "a pattern") }
             t.steps.push(Order { number, step: .Until { pattern: move pattern, text: rest.clone() } })
         }
+        "patience" => {
+            let seconds = std.num.parse_f64(rest) ?? fail needs_arg(number, word, "seconds")
+            t.steps.push(Order { number, step: .Patience(seconds_to_ns(seconds)) })
+        }
         "mark" => t.steps.push(Order { number, step: .Mark(rest.clone()) })
         "pace" => {
             let pace = std.num.parse_f64(rest) ?? fail needs_arg(number, word, "a number")
             if !(pace > 0.0) { fail needs_arg(number, word, "a number above zero") }
             t.steps.push(Order { number, step: .Pace(pace) })
         }
-        _ => fail Fault { msg: "line $number: there is no command '$word' (it has run, type, key, wait, until, mark, pace, size, shell, env)" }
+        _ => fail Fault { msg: "line $number: there is no command '$word' (it has run, type, key, wait, until, patience, mark, pace, size, shell, env)" }
     }
 }
 
@@ -126,10 +132,21 @@ pub fn Take.parse(text: str) -> Take fails { Fault } {
 }
 
 /// Everything a take has going on while it runs.
-priv struct Rehearsal { term: vt.Terminal, capture: Capture, answers: Vec<vt.Event>, chunk: std.bytes.Bytes, ended: bool }
+pub struct Rehearsal { pub term: vt.Terminal, pub capture: Capture, priv answers: Vec<vt.Event>, priv chunk: std.bytes.Bytes, pub ended: bool }
+
+pub fn grid_size(cols: u64, rows: u64) -> pty.WinSize {
+    let px = window_pixels(cols, rows, CELL)
+    pty.WinSize { rows: rows.to_u16(), cols: cols.to_u16(), xpixel: px.width.to_u16(), ypixel: px.height.to_u16() }
+}
+
+pub fn Rehearsal.new(cols: u64, rows: u64, title: str) -> Rehearsal {
+    let term = vt.Terminal.new(rows, cols)
+    term.pixel_size = .Some(window_pixels(cols, rows, CELL))
+    Rehearsal { term: move term, capture: Capture.new(cols, rows, title, .None), answers: [], chunk: std.bytes.Bytes.with_capacity(65_536), ended: false }
+}
 
 /// Listens to the program for up to `span`, or until `done`, answering what it asks the terminal.
-priv fn Rehearsal.listen(mut s: Rehearsal, mut child: pty.Pty, span: u64, done: (vt.Terminal) -> bool)
+pub fn Rehearsal.listen(mut s: Rehearsal, mut child: pty.Pty, span: u64, done: (vt.Terminal) -> bool)
     needs { pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
     let until = std.perf.now_ns() + span
     while !s.ended && !done(s.term) {
@@ -166,25 +183,23 @@ pub fn Take.perform(t: Take, path: str, title: str)
         if std.sys.Env.var(name) is .Some(value) { env.push((name.clone(), value)) }
     }
     for (name, value) in t.env { env.push((name.clone(), value.clone())) }
-    let px = window_pixels(t.cols, t.rows, CELL)
-    let term = vt.Terminal.new(t.rows, t.cols)
-    term.pixel_size = .Some(px)
     try {
-        let options = pty.SpawnOptions.new(pty.WinSize { rows: t.rows.to_u16(), cols: t.cols.to_u16(), xpixel: px.width.to_u16(), ypixel: px.height.to_u16() })
+        let options = pty.SpawnOptions.new(grid_size(t.cols, t.rows))
         options.env = .Clear(move env)
         let child = pty.Pty.spawn(t.shell[0], t.shell.view_of()[1..], options)?
         defer { let _ = child.kill_and_close() }
         let file = create_recording(path)?
         defer { let _ = try std.sys.Fs.close(move file) }
-        let s = Rehearsal { term: move term, capture: Capture.new(t.cols, t.rows, title, .None), answers: [], chunk: std.bytes.Bytes.with_capacity(65_536), ended: false }
+        let s = Rehearsal.new(t.cols, t.rows, title)
         // Let the prompt appear before anyone types.
         s.listen(mut child, 5 * SECOND) { term => !(term.row_text(0).is_empty()) }?
         s.listen(mut child, 600 * MILLI) { _ => false }?
         let seed: u64 = 20
         let pace = 1.0
+        let patience = PATIENCE
         let known: Set<vt.RowKey> = Set.new()
         for line in t.steps {
-            if s.ended { fail Fault { msg: "line ${line.number}: the program had already exited" } }
+            if s.ended { fail Fault { msg: "line ${line.number}: the program had already exited. The screen:\n${last_screen(load(path)?)?}" } }
             match line.step {
                 .Type(text) => {
                     for c in text.chars() {
@@ -209,14 +224,19 @@ pub fn Take.perform(t: Take, path: str, title: str)
                 .Wait(span) => s.listen(mut child, span) { _ => false }?
                 .Until { pattern, text } => {
                     let found = false
-                    s.listen(mut child, PATIENCE) { term =>
+                    s.listen(mut child, patience) { term =>
                         each_line(term, known) { l => if pattern.captures(l.text).is_some() { found = true } }
                         found
                     }?
-                    if !found { fail Fault { msg: "line ${line.number}: '$text' never appeared" } }
+                    if !found {
+                        s.capture.flush(file)?
+                        let why = if s.ended { "before the program exited" } else { "in ${patience / SECOND} seconds" }
+                        fail Fault { msg: "line ${line.number}: '$text' did not appear $why. The screen:\n${last_screen(load(path)?)?}" }
+                    }
                 }
                 .Mark(label) => s.capture.mark(label)
                 .Pace(p) => pace = p
+                .Patience(span) => patience = span
             }
             s.capture.flush(file)?
         }

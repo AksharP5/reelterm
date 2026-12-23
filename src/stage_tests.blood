@@ -20,3 +20,22 @@ test "a cursor hidden only while a line is redrawn does not flicker" {
         for i in 0..film.frames { assert !film.advance(i) || i == 0 }
     }
 }
+
+test "a frame is the same whether or not the ones before it were drawn" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let settings = Settings { size: .Some("320x180") }
+        let cut = load_cut("demo/demo.cut.toml")?
+        let whole = plan("demo/demo.cast", settings, cut, 20, "", .Rgb)?
+        let short = plan("demo/demo.cast", settings, cut, 20, "", .Rgb)?
+        // While the camera moves, in the middle of a wipe between looks, and at rest.
+        for i in 0..200u64 {
+            let _ = whole.advance(i)
+            if i != 60 && i != 172 && i != 199 {
+                short.pass(i)
+                continue
+            }
+            let _ = short.advance(i)
+            assert short.picture().data == whole.picture().data
+        }
+    }
+}

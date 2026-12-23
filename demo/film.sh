@@ -11,7 +11,7 @@ if [ "${2-}" = --record ]; then
     "$reelterm" record --force --take demo/demo.take demo/demo.cast
 fi
 "$reelterm" render demo/demo.cast --cut demo/demo.cut.toml -o demo/demo.mp4
-"$reelterm" render demo/demo.cast --cut demo/demo.cut.toml -o demo/demo.gif
+"$reelterm" render demo/demo.cast --cut demo/demo.cut.toml --zoom 1.6 --size 800x450 --fps 15 -o demo/demo.gif
 for theme in $("$reelterm" themes); do
     "$reelterm" still demo/demo.cast --at 6 --title tide --theme "$theme" --size 960x540 -o "assets/$theme.png"
 done

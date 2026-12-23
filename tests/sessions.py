@@ -4,10 +4,11 @@ the terminal comes back as it was, everything they do gets through, and secrets 
 
     tests/sessions.py path/to/reelterm
 """
-import fcntl, hashlib, json, os, pty, select, signal, struct, sys, tempfile, termios, time, tty
+import fcntl, hashlib, json, os, pty, select, signal, struct, subprocess, sys, tempfile, termios, time, tty
 
 REELTERM = os.path.abspath(sys.argv[1])
-os.chdir(tempfile.mkdtemp())
+work = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+os.chdir(work.name)
 
 
 def resize(fd, rows, cols):
@@ -207,6 +208,29 @@ def test_play_keys():
     time.sleep(0.05)
     t.send("q")
     assert t.finish() == 0
+
+
+def alone(*argv):
+    """Runs with no terminal anywhere, as a coding agent or CI does."""
+    done = subprocess.run([REELTERM, *argv, "--json"], stdin=subprocess.DEVNULL, capture_output=True, text=True, start_new_session=True, timeout=30)
+    return done.returncode, json.loads(done.stdout)
+
+
+def test_without_a_terminal():
+    code, told = alone("record", "alone.cast", "-c", "stty size; tput colors; exit 7", "--grid", "61x13")
+    assert (code, told["status"], told["recording"]) == (7, 7, "alone.cast")
+    assert "13 61\r\n256" in output("alone.cast")
+    code, told = alone("screen", "alone.cast")
+    assert code == 0 and told["lines"][:2] == ["13 61", "256"]
+    code, told = alone("record", "nobody.cast")
+    assert code == 1 and "--take" in told["error"]
+
+
+def test_failed_take_shows_the_screen():
+    with open("a.take", "w") as f:
+        f.write("size 60x8\npatience 1\nrun echo token=ghp_$(printf a%.0s $(seq 36)) $((6 * 7))\nuntil never\n")
+    code, told = alone("record", "a.cast", "--take", "a.take")
+    assert code == 1 and "line 4" in told["error"] and " 42" in told["error"] and "ghp_aa" not in told["error"], told
 
 
 tests = [value for name, value in list(globals().items()) if name.startswith("test_")]

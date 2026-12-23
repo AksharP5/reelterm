@@ -99,6 +99,19 @@ priv fn indexed_png(d: [u8], tables: u64, count: u64, data: u64, glyph: u64) -> 
 /// A picture scaled to a size, as coverage and straight colors.
 pub struct Tinted { pub w: u64, pub h: u64, pub cover: Vec<u8>, pub colors: Vec<Rgb> }
 
+/// The same as RGBA pixels.
+pub fn Tinted.pixels(t: Tinted) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(t.cover.len() * 4)
+    for i in 0..t.cover.len() {
+        let Rgb { r, g, b } = t.colors[i]
+        out.push(r)
+        out.push(g)
+        out.push(b)
+        out.push(t.cover[i])
+    }
+    out
+}
+
 /// Scales RGBA pixels to `w` by `h` with the filter the camera uses.
 pub fn scale_picture(pixels: [u8], from_w: u64, from_h: u64, w: u64, h: u64) -> Tinted {
     let rx = from_w.to_f32() / w.to_f32()

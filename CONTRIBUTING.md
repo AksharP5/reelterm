@@ -18,6 +18,6 @@ If you change recording or rendering speed, include `python3 tests/bench.py ./re
 
 Pushing a `v` tag builds the release archives, tries them on several systems and publishes them. `tools/package` builds the one for your machine. A pull request that touches how Reelterm records, plays or installs does all of that except publish, on Linux, macOS and Windows.
 
-`src/bundled.blood` is generated from `fonts/` by `tools/embed-fonts`.
+`tools/embed` generates `src/bundled.blood` from `fonts/`, and `src/guides.blood` from `docs/takes.md`, `docs/cuts.md` and the skill. Run it after you change any of them.
 
 A way around redaction is a security bug. Report it privately, through "Report a vulnerability" on the repository's Security tab, with a made-up secret and not a real one.

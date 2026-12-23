@@ -31,7 +31,8 @@ The typing has a human rhythm, and the same take always has the same one.
 | `type git st` | Types without pressing enter. |
 | `key tab` | Presses a key: `enter`, `tab`, `esc`, `up`, `pagedown`, `ctrl-c`, `alt-b` and so on. `key down 3` repeats it. |
 | `wait 1.5` | Waits, in seconds. |
-| `until 12 passed` | Waits until this pattern appears in what was printed since the last key. Gives up after 60 seconds. |
+| `until 12 passed` | Waits until this pattern appears in what was printed since the last key. If it doesn't come within 60 seconds, the take fails and prints the screen. |
+| `patience 300` | Lets each `until` from here on wait this many seconds. |
 | `mark fixed` | Names this moment, for [cuts](cuts.md) and `--from`. |
 | `pace 1.4` | Types this much faster from here on. |
 
