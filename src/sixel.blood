@@ -21,6 +21,7 @@ pub fn escape_in(text: [u8], from: u64) -> Option<u64> {
 
 /// Where the picture after the escape at `at` begins, if that is what is there. None until all of
 /// the introduction has arrived.
+@derive(Copy)
 priv enum Opening { Sixel(u64), Other, Unfinished }
 
 priv fn opening(text: [u8], at: u64) -> Opening {
