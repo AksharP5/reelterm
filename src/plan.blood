@@ -81,7 +81,7 @@ pub fn plan(path: str, s: Settings, cut: Cut, fps: u64, default_size: str, space
     let (width, height) = parse_size(s.size ?? cut.size ?? default_size)?
 
     let reel = load_part(path, s)?
-    reel.tighten((idle * 1.0e9).to_u64(), speed)
+    reel.tighten(seconds_to_ns(idle), speed)
 
     let theme = s.theme ?? cut.theme ?? DEFAULT_THEME
     let font = s.font ?? cut.font ?? DEFAULT_FONT

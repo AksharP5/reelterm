@@ -21,3 +21,12 @@ test "a redacted copy leaves pictures out, since nothing can search them" {
     assert !text.contains("_G")
     assert text.contains("one") && text.contains("two")
 }
+
+test "an image asked for at an impossible size is left out" {
+    let ask = "\x1b_Ga=T,f=24,s=2,v=2,c=4000000000,r=4000000000,q=2;////////////////\x1b\\"
+    let t = Reel { cols: 20, rows: 5, events: [] }.terminal()
+    t.feed_str(ask)
+    let spots = placed(t)
+    assert spots.len() == 1
+    let _ = Picture.new(t, spots[0], 12, 28, .Rgb)
+}

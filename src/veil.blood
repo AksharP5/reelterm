@@ -30,6 +30,8 @@ priv const RULES: [str; 14] = [
 /// Matches shorter than this, or of nothing but letters, could be any word. They are only hidden
 /// where the rule found them.
 priv const DISTINCT: u64 = 6
+/// A word this long inside a private key is not prose.
+priv const KEY_RUN: u64 = 16
 /// What stands where a secret would in code: `token: string` hides nothing.
 priv const PLAIN: [str; 14] = ["string", "str", "bytes", "number", "bool", "boolean", "null", "none", "nil", "undefined", "true", "false", "required", "optional"]
 /// This much of a secret is hidden wherever it appears, as when a table cuts it off.
@@ -131,13 +133,25 @@ priv fn distinct(text: str) -> bool {
     false
 }
 
-/// Whether `text` is a word of code, with whatever punctuation follows it there.
+/// Whether `text` is a word of code, with whatever punctuation surrounds it there.
 priv fn plain(text: str) -> bool {
-    let end = text.len()
-    while end > 0 && ";,.)>]}?".contains(text[end - 1..end]) { end -= 1 }
-    let word = std.text.lower(text[..end])
+    let word = std.text.lower(text.trim_matches("()<>[]{}?;,."))
     for p in PLAIN { if word == p { return true } }
     false
+}
+
+/// Whether `word`, seen after the first line of a private key, is part of that key. The end of a key may
+/// never show, so what follows it has to be told apart: a key is long runs of base64, and one short one.
+priv fn key_material(word: str, alone: bool) -> bool {
+    // Its last line can be any length, but not a plain word such as the name of a file.
+    let odd = distinct(word) || word.len() >= DISTINCT && word != std.text.lower(word) && word != std.text.upper(word)
+    if word.len() < KEY_RUN && !(alone && odd) { return false }
+    for i in 0..word.len() {
+        let b = word.byte(i)
+        let letter = b | 32
+        if !(letter >= 'a' && letter <= 'z' || b >= '0' && b <= '9' || b == '+' || b == '/' || b == '=') { return false }
+    }
+    true
 }
 
 /// Finds every secret `reel` ever shows, so that `masks` can hide them from their first letter.
@@ -151,9 +165,9 @@ pub fn Veil.learn(mut v: Veil, reel: Reel) {
         if e.what is .Mark(_) { continue }
         e.what.play(mut t)
         each_line(t, known) { line =>
-            // A private key is the lines between its markers.
-            if line.text.contains("PRIVATE KEY-----") { in_key = line.text.contains("BEGIN") } else if in_key && line.text.len() >= DISTINCT {
-                note(mut seen, line.text.trim().clone(), "", true)
+            if line.text.contains("PRIVATE KEY-----") { in_key = line.text.contains("BEGIN") } else if in_key {
+                let all = line.text.trim()
+                for word in all.split(" ") { if key_material(word, word.len() == all.len()) { note(mut seen, word.clone(), "", true) } }
             }
             for rule in v.rules {
                 for hit in rule.captures_all(line.text) {

@@ -54,7 +54,7 @@ pub fn Stage.closest(s: Stage, area: Area) -> f32 {
     let h = ((area.bottom - area.top + 3) * s.atlas.cell_h).to_f32()
     let zoom = s.zoom * std.f32.min(s.width.to_f32() / s.zoom / w, s.height.to_f32() / s.zoom / h)
     // A nudge closer reads as a mistake, so it is a real move or none.
-    if zoom < 1.18 { 1.0 } else { std.f32.min(zoom, s.zoom) }
+    if zoom < 1.18 { 1.0 } else { std.f32.min(zoom, s.closest) }
 }
 
 /// The view a shot gives of this stage: centered on its area, and never past the scene's edge.

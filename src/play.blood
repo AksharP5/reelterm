@@ -57,7 +57,7 @@ pub fn play(file: str, speed: Option<str>, idle: Option<str>)
     let rate = flag_number(speed, "speed", .None, 1.0)?
     let pause = flag_number(idle, "idle", .None, 1.0)?
     if !(rate >= 0.1) || !(pause >= 0.05) { fail Fault { msg: "--speed is at least 0.1 and --idle at least 0.05" } }
-    reel.tighten((pause * 1.0e9).to_u64(), rate)
+    reel.tighten(seconds_to_ns(pause), rate)
     try {
         let tty = open_terminal()?
         defer { let _ = try std.sys.Fs.close(move tty) }

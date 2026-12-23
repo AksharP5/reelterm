@@ -35,7 +35,7 @@ pub fn Moment.parse(text: str) -> Moment {
 
 pub fn Moment.find(m: Moment, reel: Reel) -> u64 fails { Fault } {
     match m {
-        .Seconds(s) => (std.f64.max(s, 0.0) * 1.0e9).to_u64()
+        .Seconds(s) => seconds_to_ns(s)
         .Mark(label) => reel.mark(label) ?? fail Fault { msg: "the recording has no marker '$label'" }
     }
 }

@@ -154,10 +154,12 @@ pub fn Picture.new(t: vt.Terminal, spot: Placed, cell_w: u64, cell_h: u64, space
     let w = spot.w * cell_w.to_f32()
     let h = spot.h * cell_h.to_f32()
     if w > h * spot.aspect { w = h * spot.aspect } else { h = w / spot.aspect }
+    // A program may ask for any size, even one that doesn't fit in a number.
+    if w * h > MOST_PIXELS.to_f32() { return out }
+    let pixels = pixels_of(t, spot)
+    if pixels.is_empty() { return out }
     let to_w = std.num.max((w + 0.5).to_u64(), 1)
     let to_h = std.num.max((h + 0.5).to_u64(), 1)
-    let pixels = pixels_of(t, spot)
-    if pixels.is_empty() || to_w * to_h > MOST_PIXELS { return out }
     let scaled = scale_picture(pixels, spot.part[2].to_u64(), spot.part[3].to_u64(), to_w, to_h)
     let inks: Vec<Ink> = [c.ink(space) for c in scaled.colors]
     for p in 0..3u64 { for k in inks { out.planes.push(k.planes[p]) } }
