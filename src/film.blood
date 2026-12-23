@@ -42,7 +42,7 @@ pub struct Film {
 }
 
 /// How long the finished screen stays up, and how long before the end the camera is back out.
-priv const TAIL: u64 = 1800 * MILLI
+pub const TAIL: u64 = 1800 * MILLI
 priv const OUTRO: u64 = 300 * MILLI
 priv const WIPE: u64 = 1000 * MILLI
 /// A redraw can arrive in several writes. A frame waits for the rest if it is this close behind.

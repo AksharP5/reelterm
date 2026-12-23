@@ -37,6 +37,12 @@ pub fn direct(beats: [Beat], s: Stage, finish: u64) -> Vec<Shot> {
         if activity(beats, first, from, now + LEAD) is .Some(need) {
             let coming = activity(beats, first, from, now + AHEAD) ?? need
             let zoom = s.closest(coming)
+            // Lines cut off at the left read as a mistake, so they are shown whole if that costs little.
+            let whole = Area { left: 0, ..coming }
+            if s.closest(whole) >= zoom * 0.75 {
+                coming = whole
+                zoom = s.closest(whole)
+            }
             let lost = !s.sees(held, need)
             if lost || (zoom > held.zoom * 1.2 && now >= held.at + HOLD) {
                 shots.push(Shot { at: now, area: if zoom == 1.0 { .None } else { .Some(coming) }, zoom })
@@ -48,19 +54,24 @@ pub fn direct(beats: [Beat], s: Stage, finish: u64) -> Vec<Shot> {
     shots
 }
 
-/// The closest the camera can be and still hold all of `area` with room around it.
-pub fn Stage.closest(s: Stage, area: Area) -> f32 {
+/// The zoom at which `area` fills the frame, with room around it.
+priv fn Stage.fills(s: Stage, area: Area) -> f32 {
     let w = ((area.right - area.left + 4) * s.atlas.cell_w).to_f32()
     let h = ((area.bottom - area.top + 3) * s.atlas.cell_h).to_f32()
-    let zoom = s.zoom * std.f32.min(s.width.to_f32() / s.zoom / w, s.height.to_f32() / s.zoom / h)
+    std.f32.min(s.width.to_f32() / w, s.height.to_f32() / h)
+}
+
+/// The closest the camera can be and still hold all of `area`.
+pub fn Stage.closest(s: Stage, area: Area) -> f32 {
+    let zoom = s.fills(area)
     // A nudge closer reads as a mistake, so it is a real move or none.
     if zoom < 1.18 { 1.0 } else { std.f32.min(zoom, s.closest) }
 }
 
-/// The view a shot gives of this stage: centered on its area, and never past the scene's edge.
+/// The view a shot gives of this stage: all of its area, centered, and never past the scene's edge.
 pub fn Stage.frame(s: Stage, shot: Shot) -> View {
     let .Some(a) = shot.area else { return View { x: 0.0, y: 0.0, ratio: s.zoom } }
-    let zoom = std.f32.clamp(shot.zoom, 1.0, s.zoom)
+    let zoom = std.f32.clamp(std.f32.min(shot.zoom, s.fills(a)), 1.0, s.zoom)
     let seen_w = s.width.to_f32() / zoom
     let seen_h = s.height.to_f32() / zoom
     let left = (s.grid_x + a.left * s.atlas.cell_w).to_f32()
@@ -75,7 +86,7 @@ pub fn Stage.frame(s: Stage, shot: Shot) -> View {
     }
 }
 
-priv fn Stage.sees(s: Stage, shot: Shot, a: Area) -> bool {
+pub fn Stage.sees(s: Stage, shot: Shot, a: Area) -> bool {
     if shot.area is .None { return true }
     let v = s.frame(shot)
     let left = (s.grid_x + a.left * s.atlas.cell_w).to_f32()

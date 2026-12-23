@@ -1,0 +1,15 @@
+namespace reelterm
+
+test "the camera shows all of an area, and lines from their start when they nearly fit" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let stage = Stage.new(Look { theme: load_theme("ember")?, face: load_face("plex")?, title: "" }, .Rgb, 640, 360, 1.6, 60, 14)
+        let nearly_all = Area { left: 0, top: 0, right: 56, bottom: 9 }
+        assert stage.sees(Shot { at: 0, area: .Some(nearly_all), zoom: 1.6 }, nearly_all)
+
+        // Something typed after a question that starts two columns in, under a heading that does not.
+        let question = Area { left: 4, top: 3, right: 50, bottom: 4 }
+        let shots = direct([Beat { at: 2 * SECOND, area: question }], stage, 6 * SECOND)
+        let close = shots.find { shot => shot.zoom > 1.0 }.get()?
+        assert stage.sees(close, Area { left: 0, ..question })
+    }
+}
