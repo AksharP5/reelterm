@@ -52,6 +52,7 @@ pub struct Stage {
     priv keys: Vec<vt.RowKey>
     priv stale: Vec<bool>
     priv cursor: vt.Cursor
+    priv pictures: Vec<Picture>
     /// The scanlines changed since the camera last looked, as `[from, to)`.
     pub changed: (u64, u64)
 }
@@ -104,6 +105,7 @@ pub fn Stage.new(move look: Look, space: Space, frame_w: u64, frame_h: u64, zoom
         keys: []
         stale: []
         cursor: vt.Cursor.default()
+        pictures: []
         changed: (0, height)
     }
 }
@@ -134,6 +136,7 @@ priv fn Stage.dress(mut s: Stage, cols: u64, rows: u64) needs { std.tasks.Tasks 
     s.keys = Vec.filled(rows, vt.RowKey.new(vt.RowId.new(0), vt.RowGen.new(0)))
     s.stale = Vec.filled(rows, true)
     s.line = Vec.filled(cols, 0)
+    s.pictures = []
     s.changed = (0, s.height)
 
     let theme = s.look.theme
@@ -290,7 +293,11 @@ priv fn Stage.dress_cell(mut s: Stage, t: vt.Terminal, row: u64, col: u64, maske
             p.glyph = s.atlas.slot(s.look.face, c, bold, italic, cells)
             if !p.wide { s.line[col] = c | (if bold { BOLD } else { 0 }) | (if italic { ITALIC } else { 0 }) }
         }
-        .Grapheme(_) => { p.glyph = s.atlas.cluster(s.look.face, t.grapheme_at(row, col), bold, italic, cells) }
+        .Grapheme(_) => {
+            let text = t.grapheme_at(row, col)
+            // This one only marks where a picture goes.
+            if !text.starts_with(PLACEHOLDER) { p.glyph = s.atlas.cluster(s.look.face, text, bold, italic, cells) }
+        }
         _ => {}
     }
     p
@@ -310,6 +317,27 @@ priv fn Stage.join_row(mut s: Stage) {
         }
         from = to
     }
+}
+
+/// Hangs the pictures `t` shows, and answers which rows they changed, as `[from, to)`.
+priv fn Stage.hang(mut s: Stage, t: vt.Terminal) -> (u64, u64) {
+    let now = placed(t)
+    let same = now.len() == s.pictures.len()
+    for i in 0..now.len() { same = same && now[i] == s.pictures[i].spot }
+    if same { return (s.rows, 0) }
+    let rows = (s.rows, 0u64)
+    let old = std.mem.replace(mut s.pictures, [])
+    for k in old { rows = (std.num.min(rows.0, k.spot.area.top), std.num.max(rows.1, k.spot.area.bottom)) }
+    for spot in now {
+        rows = (std.num.min(rows.0, spot.area.top), std.num.max(rows.1, spot.area.bottom))
+        // Scrolling only moves pictures, and scaling one again for every line would be slow.
+        let at = old.find_index { k => k.fits(spot) }
+        let k = old.try_remove(at ?? old.len()) ?? Picture.new(t, spot, s.atlas.cell_w, s.atlas.cell_h, s.space)
+        k.move_to(spot, s.atlas.cell_w, s.atlas.cell_h)
+        s.pictures.push(move k)
+    }
+    for row in rows.0..rows.1 { s.stale[row] = true }
+    rows
 }
 
 /// Brings the picture up to date with `t`, repainting only the text rows that differ. `masks` has
@@ -359,6 +387,9 @@ pub fn Stage.show(mut s: Stage, t: vt.Terminal, masks: [bool]) needs { std.tasks
             last = row + 1
         }
     }
+    let hung = s.hang(t)
+    first = std.num.min(first, hung.0)
+    last = std.num.max(last, hung.1)
     if last == 0 { return }
     s.paint(first, last)
     for row in first..last { s.stale[row] = false }
@@ -380,9 +411,10 @@ priv fn Stage.paint(mut s: Stage, first: u64, last: u64) needs { std.tasks.Tasks
         let cells = s.cells.view_of()
         let cols = s.cols
         let x0 = s.grid_x
+        let pictures = s.pictures.view_of()
         std.tasks.par_for_chunks_mut(mut s.planes.items.slice_mut(at + first * band, at + last * band), band) { i, mut rows =>
             let row = first + i
-            if stale[row] { paint_row(mut rows, stride, x0, p, atlas, cells[row * cols..(row + 1) * cols], cursor_ink) }
+            if stale[row] { paint_row(mut rows, stride, x0, p, atlas, cells[row * cols..(row + 1) * cols], cursor_ink, pictures, row) }
         }
     }
 }
@@ -391,7 +423,7 @@ priv fn fill_rect(mut rows: [u8], stride: u64, x0: u64, x1: u64, y0: u64, y1: u6
     for y in y0..y1 { std.slice.fill(mut rows[y * stride + x0..y * stride + x1], value) }
 }
 
-priv fn paint_row(mut rows: [u8], stride: u64, x0: u64, p: u64, a: Atlas, cells: [Paint], cursor_ink: Ink) {
+priv fn paint_row(mut rows: [u8], stride: u64, x0: u64, p: u64, a: Atlas, cells: [Paint], cursor_ink: Ink, pictures: [Picture], row: u64) {
     let w = a.cell_w
     let h = a.cell_h
     // Backgrounds first and as whole runs, so a glyph may overhang the cell after it.
@@ -402,6 +434,7 @@ priv fn paint_row(mut rows: [u8], stride: u64, x0: u64, p: u64, a: Atlas, cells:
         fill_rect(mut rows, stride, x0 + c * w, x0 + end * w, 0, h, cells[c].bg.planes[p])
         c = end
     }
+    for k in pictures { if k.spot.z < 0 { k.paint(mut rows, stride, x0, p, row, w, h) } }
     let thin = std.num.max((w + 4) / 9, 1)
     let base = a.baseline.to_u64()
     for i in 0..cells.len() {
@@ -425,6 +458,7 @@ priv fn paint_row(mut rows: [u8], stride: u64, x0: u64, p: u64, a: Atlas, cells:
             }
         }
     }
+    for k in pictures { if k.spot.z >= 0 { k.paint(mut rows, stride, x0, p, row, w, h) } }
 }
 
 priv fn paint_underline(mut rows: [u8], stride: u64, x: u64, w: u64, h: u64, base: u64, thin: u64, kind: vt.Underline, value: u8) {

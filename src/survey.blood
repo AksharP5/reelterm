@@ -63,11 +63,12 @@ priv fn heard(text: str, before: vt.Cursor, after: vt.Cursor, since_tap: u64) ->
 }
 
 pub fn Survey.of(reel: Reel) -> Survey {
-    let t = vt.Terminal.new(reel.rows, reel.cols)
+    let t = reel.terminal()
     let beats: Vec<Beat> = []
     let taps: Vec<Tap> = []
     let known: Set<vt.RowKey> = Set.new()
     let last_tap: Option<u64> = .None
+    let pictures: Vec<Placed> = []
     for i in 0..reel.events.len() {
         let at = reel.events[i].at
         match reel.events[i].what {
@@ -80,7 +81,7 @@ pub fn Survey.of(reel: Reel) -> Survey {
                     last_tap = if key is .Enter { .None } else { .Some(at) }
                 }
             }
-            .Resize { cols, rows } => t.resize(rows, cols)
+            .Resize { .. } => reel.events[i].what.play(mut t)
             .Mark(_) => continue
         }
         if i + 1 < reel.events.len() && reel.events[i + 1].at < at + TOGETHER { continue }
@@ -99,6 +100,13 @@ pub fn Survey.of(reel: Reel) -> Survey {
             lines += 1
         }
         known = move now
+        let shown = placed(t)
+        for k in shown {
+            if pictures.any({ was => was.same_pixels(k) }) { continue }
+            area = if area is .Some(a) { .Some(a.join(k.area)) } else { .Some(k.area) }
+            lines += k.area.bottom - k.area.top
+        }
+        pictures = move shown
         if area is .Some(a) {
             // Someone typing cares about the cursor, not about whatever sits right-aligned beside it.
             if lines == 1 && a.top == cursor.row && cursor.visible {

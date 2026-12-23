@@ -143,7 +143,7 @@ priv fn plain(text: str) -> bool {
 /// Finds every secret `reel` ever shows, so that `masks` can hide them from their first letter.
 pub fn Veil.learn(mut v: Veil, reel: Reel) {
     if v.rules.is_empty() { return }
-    let t = vt.Terminal.new(reel.rows, reel.cols)
+    let t = reel.terminal()
     let known: Set<vt.RowKey> = Set.new()
     let in_key = false
     let seen: Vec<Secret> = []

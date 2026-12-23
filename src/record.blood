@@ -20,6 +20,10 @@ pub fn pty_fd(p: pty.Pty) -> i32 fails { std.sys.IoError } {
     }
 }
 
+priv fn child_size(size: std.sys.Winsize) -> pty.WinSize {
+    pty.WinSize { rows: size.rows, cols: size.cols, xpixel: size.x_pixels, ypixel: size.y_pixels }
+}
+
 /// Relays between the terminal and the child until the child hangs up or a signal ends the run.
 priv fn relay(mut child: pty.Pty, tty: std.os.Fd, file: std.os.Fd, signals: std.sys.SignalWatcher, mut take: Capture, size: std.sys.Winsize)
     needs { pty.PtySys, std.os.Libc, std.sys.Poll, std.sys.Tty, std.sys.Fs, std.sys.Signals }
@@ -46,7 +50,7 @@ priv fn relay(mut child: pty.Pty, tty: std.os.Fd, file: std.os.Fd, signals: std.
         let now = std.sys.Tty.winsize(tty)?
         if (now.rows != grid.rows || now.cols != grid.cols) && now.rows > 0 && now.cols > 0 {
             grid = now
-            child.resize(pty.WinSize.new(now.rows, now.cols))?
+            child.resize(child_size(now))?
             take.resize(now.cols.to_u64(), now.rows.to_u64())
         }
         for e in events {
@@ -126,13 +130,14 @@ pub fn record(o: RecordOptions) -> pty.ExitStatus
         }
         defer { let _ = try std.sys.Fs.close(move tty) }
         let size = std.sys.Tty.winsize(tty)?
-        let options = pty.SpawnOptions.new(pty.WinSize.new(size.rows, size.cols))
+        let options = pty.SpawnOptions.new(child_size(size))
         options.env = .Overlay([(NESTED_VAR, "1")])
         let child = pty.Pty.spawn(command[0], command.view_of()[1..], options)?
         errdefer { let _ = child.kill_and_close() }
         let file = create_recording(o.path)?
         defer { let _ = try std.sys.Fs.close(move file) }
-        let take = Capture.new(size.cols.to_u64(), size.rows.to_u64(), o.title)
+        let cell = (size.x_pixels.to_u64() / std.num.max(size.cols.to_u64(), 1), size.y_pixels.to_u64() / std.num.max(size.rows.to_u64(), 1))
+        let take = Capture.new(size.cols.to_u64(), size.rows.to_u64(), o.title, if cell.0 > 0 && cell.1 > 0 { .Some(cell) } else { .None })
         // Opened after the spawn, so the child never inherits our signal handling.
         let signals = std.sys.Signals.open([.Term, .Hup, .Int])?
         defer { let _ = try signals.close() }

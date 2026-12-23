@@ -24,6 +24,8 @@ pub struct Reel {
     pub cols: u64
     pub rows: u64
     pub title: str = ""
+    /// The recorded terminal's cell in pixels, which decides how large a picture is.
+    pub cell: Option<(u64, u64)> = .None
     pub events: Vec<Event>
 }
 
@@ -31,6 +33,20 @@ pub const SECOND: u64 = 1_000_000_000
 pub const MILLI: u64 = 1_000_000
 /// Larger grids than this are a corrupt header, not a terminal.
 priv const MAX_CELLS_PER_SIDE: u64 = 1000
+
+/// A cell shaped like the default font's, for recordings that don't say.
+pub const CELL: (u64, u64) = (12, 28)
+
+pub fn window_pixels(cols: u64, rows: u64, cell: (u64, u64)) -> vt.PixelSize {
+    vt.PixelSize.new((cols * cell.0).to_u32(), (rows * cell.1).to_u32())
+}
+
+/// The terminal this recording starts in.
+pub fn Reel.terminal(r: Reel) -> vt.Terminal {
+    let t = vt.Terminal.new(r.rows, r.cols)
+    t.pixel_size = .Some(window_pixels(r.cols, r.rows, r.cell ?? CELL))
+    t
+}
 
 pub fn Reel.duration(r: Reel) -> u64 {
     if r.events.is_empty() { 0 } else { r.events[r.events.len() - 1].at }
@@ -96,13 +112,13 @@ priv fn last_lines(t: vt.Terminal) -> (str, str) {
 /// Drops the goodbye that ends a recorded shell, so that the film closes on the last real prompt
 /// and not on someone typing `exit`.
 pub fn Reel.drop_goodbye(mut r: Reel) {
-    let t = vt.Terminal.new(r.rows, r.cols)
+    let t = r.terminal()
     for e in r.events { e.what.play(mut t) }
     let (above, line) = last_lines(t)
     // A shell told `exit` may also print it; one sent ctrl-d only prints it.
     if line == "exit" || line == "logout" { line = above.clone() }
     if line.ends_with(" exit") { line = line[..line.len() - 5].trim().clone() } else if line != above { return }
-    let again = vt.Terminal.new(r.rows, r.cols)
+    let again = r.terminal()
     let keep: u64 = 0
     for i in 0..r.events.len() {
         r.events[i].what.play(mut again)
@@ -117,7 +133,11 @@ pub fn Reel.drop_goodbye(mut r: Reel) {
 pub fn What.play(w: What, mut t: vt.Terminal) {
     match w {
         .Output(text) => t.feed_str(text)
-        .Resize { cols, rows } => t.resize(rows, cols)
+        .Resize { cols, rows } => {
+            let px = t.pixel_size ?? window_pixels(t.cols(), t.rows(), CELL)
+            let cell = (px.width.to_u64() / t.cols(), px.height.to_u64() / t.rows())
+            t.resize_with_pixels(vt.GridSize { rows, cols }, .Some(window_pixels(cols, rows, cell)))
+        }
         .Mark(_) => {}
     }
 }
@@ -147,7 +167,13 @@ priv fn read_header(line: str) -> (u64, Reel) fails { std.json.Bad, Fault } {
         _ => fail Fault { msg: "asciicast version $version is not supported (2 and 3 are)" }
     }
     let .Some((cols, rows)) = size else { fail Fault { msg: "the header has no usable terminal size" } }
-    (version, Reel { cols, rows, title: head.str_or("title", "")?, events: [] })
+    let cell: Option<(u64, u64)> = .None
+    if head.opt_field("cell")? is .Some(c) {
+        let w = c.index(0)?.as_u64()?
+        let h = c.index(1)?.as_u64()?
+        if w > 0 && h > 0 && w <= MAX_CELLS_PER_SIDE && h <= MAX_CELLS_PER_SIDE { cell = .Some((w, h)) }
+    }
+    (version, Reel { cols, rows, title: head.str_or("title", "")?, cell, events: [] })
 }
 
 priv fn read_event(line: str) -> (f64, Option<What>) fails { std.json.Bad } {
@@ -207,8 +233,9 @@ priv fn push_json_text(mut out: std.bytes.Bytes, s: str) {
 
 /// The asciicast v2 header line. `env` and the command are left out on purpose: both can name
 /// things the person recording never put on screen.
-pub fn write_header(mut out: std.bytes.Bytes, cols: u64, rows: u64, title: str) {
+pub fn write_header(mut out: std.bytes.Bytes, cols: u64, rows: u64, title: str, cell: Option<(u64, u64)>) {
     out.push_str("{\"version\":2,\"width\":$cols,\"height\":$rows")
+    if cell is .Some((w, h)) { out.push_str(",\"cell\":[$w,$h]") }
     if !title.is_empty() {
         out.push_str(",\"title\":")
         push_json_text(mut out, title)
@@ -231,7 +258,7 @@ pub fn write_event(mut out: std.bytes.Bytes, at: u64, what: What) {
 
 pub fn Reel.encode(r: Reel) -> std.bytes.Bytes {
     let out = std.bytes.Bytes.new()
-    write_header(mut out, r.cols, r.rows, r.title)
+    write_header(mut out, r.cols, r.rows, r.title, r.cell)
     for e in r.events { write_event(mut out, e.at, e.what) }
     out
 }

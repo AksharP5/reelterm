@@ -169,8 +169,11 @@ pub fn Take.perform(t: Take, path: str, title: str)
         if std.sys.Env.var(name) is .Some(value) { env.push((name.clone(), value)) }
     }
     for (name, value) in t.env { env.push((name.clone(), value.clone())) }
+    let px = window_pixels(t.cols, t.rows, CELL)
+    let term = vt.Terminal.new(t.rows, t.cols)
+    term.pixel_size = .Some(px)
     try {
-        let options = pty.SpawnOptions.new(pty.WinSize.new(t.rows.to_u16(), t.cols.to_u16()))
+        let options = pty.SpawnOptions.new(pty.WinSize { rows: t.rows.to_u16(), cols: t.cols.to_u16(), xpixel: px.width.to_u16(), ypixel: px.height.to_u16() })
         options.env = .Clear(move env)
         let child = pty.Pty.spawn(t.shell[0], t.shell.view_of()[1..], options)?
         defer { let _ = child.kill_and_close() }
@@ -181,7 +184,7 @@ pub fn Take.perform(t: Take, path: str, title: str)
         let poller = std.sys.Poll.open()?
         defer { let _ = try std.sys.Poll.close(mut poller) }
         std.sys.Poll.register(mut poller, master, std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
-        let s = Rehearsal { term: vt.Terminal.new(t.rows, t.cols), capture: Capture.new(t.cols, t.rows, title), answers: [], chunk: std.bytes.Bytes.with_capacity(65_536), ended: false }
+        let s = Rehearsal { term: move term, capture: Capture.new(t.cols, t.rows, title, .None), answers: [], chunk: std.bytes.Bytes.with_capacity(65_536), ended: false }
         // Let the prompt appear before anyone types.
         s.listen(mut child, mut poller, 5 * SECOND) { term => !(term.row_text(0).is_empty()) }?
         s.listen(mut child, mut poller, 600 * MILLI) { _ => false }?
