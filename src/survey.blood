@@ -56,6 +56,8 @@ priv fn heard(text: str, before: vt.Cursor, after: vt.Cursor, since_tap: u64) ->
     if text.len() > 2000 || !after.visible || before.row != after.row { return .None }
     if after.col == before.col + 1 || after.col == before.col + 2 {
         if text == " " { return .Some(.Space) }
+        // A line that opens with two characters at once is a prompt such as `$ `, not a key.
+        if before.col == 0 && after.col == 2 && text.contains(" ") { return .None }
         return .Some(.Letter)
     }
     if after.col + 1 == before.col { return .Some(.Erase) }
