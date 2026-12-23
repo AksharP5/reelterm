@@ -13,10 +13,7 @@ pub struct Font {
     priv hmtx: u64
     priv metrics: u64
     priv letters: Letters
-    /// What text joins, and what the characters of one cell join.
-    priv signs: Shaper
-    priv clusters: Shaper
-    priv gpos: u64
+    pub joiner: Joiner
     priv pictures: Pictures
     pub layers: Layers
     pub glyphs: u64
@@ -47,6 +44,8 @@ pub struct Place {
     pub shear: f32 = 0.0
     /// Extra stroke width in pixels, for fonts without a bold.
     pub embolden: f32 = 0.0
+    /// How much of its width to keep, for words too long for their cells.
+    pub squeeze: f32 = 1.0
 }
 
 @inline
@@ -109,12 +108,9 @@ pub fn Font.parse(move data: Vec<u8>, index: u64) -> Font fails { Fault } {
     let units = u16_at(d, head + 18)
     if letters.at == 0 || units == 0 { fail Fault { msg: "the font has no Unicode character map" } }
     let glyphs = u16_at(d, table(d, dir, b"maxp") + 4)
-    let gsub = table(d, dir, b"GSUB")
     Font {
         glyf
-        signs: Shaper.new(d, gsub, [b"calt", b"liga", b"clig"], glyphs)
-        clusters: Shaper.new(d, gsub, [b"ccmp"], glyphs)
-        gpos: table(d, dir, b"GPOS")
+        joiner: Joiner { gsub: table(d, dir, b"GSUB"), gpos: table(d, dir, b"GPOS"), gdef: table(d, dir, b"GDEF") }
         pictures
         layers: Layers { colr, cpal: table(d, dir, b"CPAL") }
         cff: move cff
@@ -410,31 +406,36 @@ pub fn accumulate(o: Outline, left: f32, top: f32, w: u64, h: u64) -> Vec<f32> {
     acc
 }
 
-/// Whether text can be joined at the glyph for `cp`.
-pub fn Font.joins(f: Font, cp: u32) -> bool { f.signs.starts_at(f.glyph(cp)) }
+/// What fonts call the rules for text of no script in particular.
+priv const ANY_SCRIPT: [[u8; 4]; 2] = [b"latn", b"DFLT"]
+priv const JOINS_SIGNS: [([u8; 4], u32); 3] = [(b"calt", EVERYWHERE), (b"liga", EVERYWHERE), (b"clig", EVERYWHERE)]
 
-/// Joins the glyphs of a run of text, one per cell.
-pub fn Font.join(f: Font, mut run: Vec<u32>) { f.signs.shape(f.data, mut run) }
+/// Whether text can be joined at the glyph for `cp`.
+pub fn Font.joins(f: Font, cp: u32) -> bool { f.joiner.starts_at(f.data, ANY_SCRIPT, JOINS_SIGNS, f.glyph(cp)) }
+
+/// Joins the glyphs of a run of text, one per cell. Each one left knows which cell it came from.
+pub fn Font.join(f: Font, ids: [u64]) -> Vec<Glyph> {
+    let run = f.joiner.start(f.data, ids, Vec.filled(ids.len(), false))
+    f.joiner.join(f.data, ANY_SCRIPT, JOINS_SIGNS, mut run)
+    run
+}
 
 /// The glyphs that draw the characters of one cell, each with how far it is moved: a joined
 /// picture, or a letter and its accents.
 pub fn Font.compose(f: Font, chars: [u32]) -> Vec<(u64, f32, f32)> {
-    let run: Vec<u32> = [f.glyph(c).to_u32() for c in chars]
-    f.clusters.shape(f.data, mut run)
-    let out: Vec<(u64, f32, f32)> = [(run[0].to_u64(), 0.0, 0.0)]
-    for i in 1..run.len() {
-        let g = run[i].to_u64()
-        if g == 0 || run[i] == JOINED { continue }
-        // The two letters of a flag that the font does not have are read side by side.
-        if chars[i] >= 0x1f1e6 && chars[i] <= 0x1f1ff {
-            out.push((g, f.advance(run[0].to_u64()), 0.0))
-            continue
-        }
-        // Without an anchor, a mark with no width of its own is drawn back over what came before.
-        let offset = mark_offset(f.data, f.gpos, run[0].to_u64(), g) ?? (if f.advance(g) == 0.0 { f.advance(run[0].to_u64()) } else { 0.0 }, 0.0)
-        out.push((g, offset.0, offset.1))
+    let run = f.start_run(chars)
+    f.joiner.join(f.data, ANY_SCRIPT, [(b"ccmp", EVERYWHERE)], mut run)
+    let kept: Vec<Glyph> = [g for g in run if g.id != 0 || g.from == 0]
+    if kept.is_empty() { return [] }
+    let wide = f.advance(kept[0].id).to_i64()
+    kept[0].advance = wide
+    for i in 1..kept.len() {
+        // The two letters of a flag that the font does not have are read side by side. A mark with a
+        // width of its own is drawn over what came before, unless the font says where it hangs.
+        let flag = chars[kept[i].from] >= 0x1f1e6 && chars[kept[i].from] <= 0x1f1ff
+        if !flag && f.advance(kept[i].id) > 0.0 { kept[i].x = 0 - wide }
     }
-    out
+    f.joiner.lay(f.data, ANY_SCRIPT, [(b"mark", EVERYWHERE), (b"mkmk", EVERYWHERE)], false, move kept).glyphs
 }
 
 /// The whole file.
@@ -473,6 +474,7 @@ pub fn Font.draw_all(f: Font, glyphs: [(u64, f32, f32)], place: Place) -> Bitmap
         if f.cff is .Some(c) { c.outline(f.data, glyph, at, mut o) } else { f.outline(glyph, at.scale, at.shear * at.scale, 0.0, 0.0 - at.scale, at.dx, at.dy, 0, mut o) }
     }
     if o.xs.is_empty() { return Bitmap {} }
+    if place.squeeze != 1.0 { for i in 0..o.xs.len() { o.xs[i] = place.dx + (o.xs[i] - place.dx) * place.squeeze } }
     let x0 = o.xs[0]
     let x1 = x0
     let y0 = o.ys[0]

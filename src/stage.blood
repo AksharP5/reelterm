@@ -51,6 +51,8 @@ pub struct Stage {
     /// The row being looked at: its cells, and the single characters in them with their style.
     priv fresh: Vec<Paint>
     priv line: Vec<u32>
+    /// Whether that row has letters that join into words, or that run from right to left.
+    priv words: bool
     priv keys: Vec<vt.RowKey>
     priv stale: Vec<bool>
     priv cursor: vt.Cursor
@@ -109,6 +111,7 @@ pub fn Stage.new(move look: Look, space: Space, frame_w: u64, frame_h: u64, clos
         cells: []
         fresh: []
         line: []
+        words: false
         keys: []
         stale: []
         cursor: vt.Cursor.default()
@@ -299,16 +302,85 @@ priv fn Stage.dress_cell(mut s: Stage, t: vt.Terminal, row: u64, col: u64, maske
         // These only mark where a picture goes.
         .Scalar(vt.KITTY_PLACEHOLDER) => {}
         .Scalar(c) => {
+            if s.leaves_to_words(c) { return p }
             p.glyph = s.atlas.slot(s.look.face, c, bold, italic, cells)
             if !p.wide { s.line[col] = c | (if bold { BOLD } else { 0 }) | (if italic { ITALIC } else { 0 }) }
         }
         .Grapheme(_) => {
             let text = t.grapheme_at(row, col)
-            if !text.starts_with(PLACEHOLDER) { p.glyph = s.atlas.cluster(s.look.face, text, bold, italic, cells) }
+            if text.starts_with(PLACEHOLDER) || s.leaves_to_words(first_of(text)) { return p }
+            p.glyph = s.atlas.cluster(s.look.face, text, bold, italic, cells)
         }
         _ => {}
     }
     p
+}
+
+priv fn first_of(text: str) -> u32 {
+    for c in text.chars() { return c }
+    0x20
+}
+
+/// Whether the cell that starts with `cp` is drawn as part of a word, by `write_words`.
+priv fn Stage.leaves_to_words(mut s: Stage, cp: u32) -> bool {
+    // No other blocks have such letters.
+    if cp < 0x590 || cp > 0xd7f && cp < 0xfb1d || cp > 0xfefc && cp < 0x10800 || cp >= 0x1f000 { return false }
+    let joins = script_of(cp).is_some()
+    if joins || is_backwards(cp) { s.words = true }
+    joins
+}
+
+/// The weight and slant of a cell, and in the lowest bit whether its text is hidden.
+priv fn lettering(t: vt.Terminal, row: u64, col: u64) -> u32 {
+    let style = vt.resolve_cell_style(t.cell(row, col), t.style_at(row, col))
+    (if style.has_attr(ui.tokens.ATTR_BOLD) { BOLD } else { 0 }) | (if style.has_attr(ui.tokens.ATTR_ITALIC) { ITALIC } else { 0 }) | (if style.has_attr(ui.tokens.ATTR_HIDDEN) { 1 } else { 0 })
+}
+
+/// Draws the words in the row held by `line` and `fresh` whose letters join, and puts what runs
+/// from right to left in the order it is seen.
+priv fn Stage.write_words(mut s: Stage, t: vt.Terminal, row: u64) {
+    let chars: Vec<u32> = []
+    for col in 0..s.cols {
+        let cell = t.cell(row, col)
+        chars.push(if cell.width() is .WideTail && col > 0 { chars[col - 1] } else {
+            match cell.content() {
+                .Scalar(c) => c
+                .Grapheme(_) => first_of(t.grapheme_at(row, col))
+                _ => 0x20
+            }
+        })
+    }
+    let runs = runs_of(chars)
+    let from: u64 = 0
+    while from < s.cols {
+        let at = from
+        from += 1
+        let style = lettering(t, row, at)
+        if s.fresh[at].masked || style & 1 != 0 { continue }
+        let Option.Some(script) = script_of(chars[at]) else {
+            let turned = if runs[at] == BACKWARDS { mirror(chars[at]) } else { chars[at] }
+            if turned != chars[at] { s.fresh[at].glyph = s.atlas.slot(s.look.face, turned, style & BOLD != 0, style & ITALIC != 0, 1) }
+            continue
+        }
+        while from < s.cols && !s.fresh[from].masked && lettering(t, row, from) == style {
+            let Option.Some(next) = script_of(chars[from]) else { break }
+            if next.tags[0] != script.tags[0] { break }
+            from += 1
+        }
+        let text = ""
+        for col in at..from { if !(t.cell(row, col).width() is .WideTail) { push_cell(mut text, t, row, col) } }
+        let slots = s.atlas.word(s.look.face, script, text, style & BOLD != 0, style & ITALIC != 0, from - at)
+        for i in 0..slots.len() { s.fresh[if script.kind is .Joined { from - 1 - i } else { at + i }].glyph = slots[i] }
+    }
+    if !runs.contains(BACKWARDS) { return }
+    let order = drawing_order(runs)
+    // A wide character keeps its left half on the left.
+    for i in 1..order.len() { if order[i] + 1 == order[i - 1] && t.cell(row, order[i - 1]).width() is .WideTail { order.swap(i - 1, i) } }
+    let (fresh, line) = (s.fresh.clone(), s.line.clone())
+    for i in 0..order.len() {
+        s.fresh[i] = fresh[order[i]]
+        s.line[i] = if runs[order[i]] == BACKWARDS { 0 } else { line[order[i]] }
+    }
 }
 
 /// Joins what the font joins in the row held by `line` and `fresh`. A run ends where the style
@@ -379,6 +451,10 @@ pub fn Stage.show(mut s: Stage, t: vt.Terminal, masks: [bool], hold: bool) needs
                 }
             }
             s.fresh.push(p)
+        }
+        if s.words {
+            s.words = false
+            s.write_words(t, row)
         }
         if s.look.face.ligatures { s.join_row() }
         let differs = false
