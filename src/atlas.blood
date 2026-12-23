@@ -159,7 +159,7 @@ pub fn Atlas.slot(mut a: Atlas, face: Face, cp: u32, bold: bool, italic: bool, c
     if a.index.lookup(key) is .Some(i) { return i }
     let id = if drawn(cp, a.cell_w * cells, a.cell_h) is .Some(b) { a.keep(b) } else {
         let pick = face.pick(cp, bold, italic) ?? Pick { font: 0, glyph: 0, embolden: false, slant: false }
-        a.raster(face, pick, [(pick.glyph, 0.0, 0.0)], cells)
+        a.raster(face, pick, cp, [(pick.glyph, 0.0, 0.0)], cells)
     }
     a.index.insert(key, id)
     id
@@ -180,7 +180,7 @@ pub fn Atlas.cluster(mut a: Atlas, face: Face, text: str, bold: bool, italic: bo
     let wanted: Option<Pick> = if picture { face.pick_emoji(chars[0]) } else { .None }
     let id = if (if wanted.is_some() { wanted } else { face.pick(chars[0], bold, italic) }) is .Some(pick) {
         let glyphs = if face.font(pick.font) is .Some(font) { font.compose(chars) } else { [] }
-        a.raster(face, pick, glyphs, cells)
+        a.raster(face, pick, chars[0], glyphs, cells)
     } else { a.slot(face, chars[0], bold, italic, cells) }
     a.cells.insert(key, id)
     id
@@ -209,7 +209,7 @@ pub fn Atlas.join(mut a: Atlas, face: Face, run: [u32], bold: bool, italic: bool
         out = Vec.filled(run.len(), 0)
         for g in shaped {
             out[g.from] = if g.id == glyphs[g.from] { a.slot(face, run[g.from], bold, italic, 1) } else {
-                a.raster(face, picks[0], [(g.id, 0.0, 0.0)], 1)
+                a.raster(face, picks[0], run[g.from], [(g.id, 0.0, 0.0)], 1)
             }
         }
     }
@@ -267,8 +267,21 @@ priv fn Bitmap.columns(b: Bitmap, from: i64, to: i64, origin: i64) -> Bitmap {
     Bitmap { left: b.left + x0.to_i64() - origin, top: b.top, w: x1 - x0, h: b.h, cover }
 }
 
-/// Draws glyphs of the picked font into a new slot, or finds the one that already holds them.
-priv fn Atlas.raster(mut a: Atlas, face: Face, pick: Pick, glyphs: [(u64, f32, f32)], cells: u64) -> u32 {
+/// How wide most letters are in the alphabet that `cp` belongs to, if it is a letter of one.
+priv fn Font.usual_width(f: Font, cp: u32) -> Option<f32> {
+    let letter = cp >= 0x370 && cp < 0x2000 || cp >= 0x2c00 && cp < 0x2e00 || cp >= 0xa000 && cp < 0xac00
+    if !letter { return .None }
+    let first = cp & ~0x7fu32
+    // Marks above and below letters have no width.
+    let widths: Vec<f32> = [f.advance(f.glyph(c)) for c in first..first + 0x80 if f.glyph(c) != 0 && f.advance(f.glyph(c)) > 0.0]
+    if widths.is_empty() { return .None }
+    widths.sort_by { a, b => std.Ord.cmp(a.to_u32(), b.to_u32()) }
+    .Some(widths[widths.len() / 2])
+}
+
+/// Draws glyphs of the picked font, for text that starts with `letter`, into a new slot, or finds
+/// the one that already holds them.
+priv fn Atlas.raster(mut a: Atlas, face: Face, pick: Pick, letter: u32, glyphs: [(u64, f32, f32)], cells: u64) -> u32 {
     let .Some(font) = face.font(pick.font) else { return 0 }
     if glyphs.is_empty() { return 0 }
     let key = glyphs[0].0 | (pick.font << 16) | (if pick.embolden { 1u64 << 32 } else { 0 }) | (if pick.slant { 1u64 << 33 } else { 0 }) | (cells << 34)
@@ -277,16 +290,19 @@ priv fn Atlas.raster(mut a: Atlas, face: Face, pick: Pick, glyphs: [(u64, f32, f
     let id = if font.picture(glyphs[0].0, std.num.max(a.cell_w * cells, a.cell_h)) is .Some(picture) { a.keep_picture(picture, room) } else {
         let scale = a.scale / font.units
         let dx: f32 = 0.0
+        let squeeze: f32 = 1.0
         if pick.font >= 4 {
-            // A fallback has its own proportions: shrink it to the cell if it is too wide, and center it.
+            // A fallback has its own proportions: shrink it to the cell if it is too wide, and center
+            // it. Letters shrink as much as the rest of their alphabet does, or a word is uneven.
             let last = glyphs[glyphs.len() - 1]
             let long = std.f32.max(font.advance(glyphs[0].0), if last.1 > 0.0 { last.1 + font.advance(last.0) } else { 0.0 })
-            scale = std.f32.min(scale, room / long)
-            dx = (room - long * scale) / 2.0
+            scale = std.f32.min(scale, room / (font.usual_width(letter) ?? long))
+            squeeze = std.f32.min(room / (long * scale), 1.0)
+            dx = (room - long * scale * squeeze) / 2.0
         }
         let shear = if pick.slant { SLANT } else { 0.0 }
         let embolden = if pick.embolden { STROKE * a.scale } else { 0.0 }
-        a.keep(font.draw_all(glyphs, Place { scale, dx, dy: a.baseline, shear, embolden }))
+        a.keep(font.draw_all(glyphs, Place { scale, squeeze, dx, dy: a.baseline, shear, embolden }))
     }
     if glyphs.len() == 1 { a.glyphs.insert(key, id) }
     id

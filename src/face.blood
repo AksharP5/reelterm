@@ -81,7 +81,7 @@ pub fn load_face(name: str) -> Face needs { std.sys.Env, std.sys.Fs, std.sys.Pro
 /// Installed typefaces that have `cp`, the system's favorite first.
 priv fn fonts_with(cp: u32) -> Vec<Found> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     let charset = ":charset=${hex_digits(cp)}"
-    let .Some(favorite) = ask_fontconfig("fc-match", charset) else { return installed_with(cp) }
+    let .Some(favorite) = ask_fontconfig("fc-match", "monospace$charset") else { return installed_with(cp) }
     let found: Vec<Found> = [favorite[0].0.clone()]
     if ask_fontconfig("fc-list", charset) is .Some(others) {
         for (other, _) in others { if found.len() < 6 && !found.contains(other) { found.push(other.clone()) } }
