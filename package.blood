@@ -17,5 +17,12 @@ Package {
         Dep { name: "image", source: .Blood }
         Dep { name: "toml", source: .Blood }
     ]
-    ffi: Ffi {}
+    // The Windows console, which `std` only covers in part.
+    ffi: Ffi {
+        symbols: [
+            "CreateFileA", "CloseHandle", "GetConsoleMode", "SetConsoleMode", "GetConsoleOutputCP", "SetConsoleOutputCP",
+            "GetConsoleScreenBufferInfo", "GetNumberOfConsoleInputEvents", "ReadConsoleInputW", "FlushConsoleInputBuffer",
+            "WriteFile", "PeekNamedPipe", "CreateWaitableTimerExW", "SetWaitableTimer", "WaitForMultipleObjects",
+        ]
+    }
 }

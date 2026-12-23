@@ -8,38 +8,52 @@ priv fn unpack(packed: str) -> Font fails { Fault } {
     let bytes = try { std.compress.zstd.decompress(std.enc.base64_decode_vec(packed, .Standard)?, 4_000_000)? } catch {
         _ => fail Fault { msg: "the bundled font is damaged" }
     }
-    Font.parse(move bytes)?
+    Font.parse(move bytes, 0)?
 }
 
-/// `fc-match`'s answer, or none where there is no fontconfig.
-priv fn match_font(pattern: str) -> Option<(str, str)> needs { std.sys.Process } {
-    let cmd = std.sys.command("fc-match")
+/// What fontconfig answers with these arguments, or none where there is no fontconfig.
+priv fn ask_fontconfig(program: str, pattern: str) -> Option<Vec<(Found, str)>> needs { std.sys.Process } {
+    let cmd = std.sys.command(program)
     std.sys.arg(mut cmd, "-f")
-    std.sys.arg(mut cmd, "%{file}\n%{family}")
+    std.sys.arg(mut cmd, "%{file}\t%{index}\t%{family}\n")
     std.sys.arg(mut cmd, pattern)
     let out = (try std.sys.Process.run(cmd)).ok() ?? return .None
-    let lines = out.stdout.split("\n")
-    if lines.len() < 2 || lines[0].is_empty() { return .None }
-    .Some((lines[0].clone(), lines[1].clone()))
+    let found: Vec<(Found, str)> = []
+    for line in out.stdout.lines() {
+        let parts = line.split("\t")
+        // The upper half of the index picks a named weight of a variable font.
+        if parts.len() == 3 { found.push((Found { path: parts[0].clone(), index: (std.num.parse_u64(parts[1]) ?? 0) & 0xffff }, std.text.lower(parts[2]))) }
+    }
+    if found.is_empty() { .None } else { .Some(move found) }
 }
 
-priv fn read_font(path: str) -> Font needs { std.sys.Fs } fails { Fault } {
-    let bytes = std.sys.Fs.read(path) catch { e => fail Fault { msg: "cannot read font $e" } }
-    Font.parse(move bytes) catch { Fault { msg } => fail Fault { msg: "$path: $msg" } }
+priv fn read_font(from: Found) -> Font needs { std.sys.Fs } fails { Fault } {
+    let bytes = std.sys.Fs.read(from.path) catch { e => fail Fault { msg: "cannot read font $e" } }
+    Font.parse(move bytes, from.index) catch { Fault { msg } => fail Fault { msg: "${from.path}: $msg" } }
 }
 
-/// The styles of an installed family besides the regular one. fontconfig answers with the nearest
-/// it has, so a file already in use means the family lacks that style.
-priv fn match_style(name: str, style: str, mut used: Vec<str>) -> Option<Font> needs { std.sys.Fs, std.sys.Process } {
-    let .Some((path, family)) = match_font("$name:$style") else { return .None }
-    if used.contains(path) || !std.text.lower(family).contains(std.text.lower(name)) { return .None }
-    let font = (try read_font(path)).ok()
-    used.push(path)
+/// The installed typeface of a family in one style. fontconfig answers with the nearest it has, so
+/// one already in `used` means the family lacks that style.
+priv fn find_style(name: str, bold: bool, italic: bool, mut used: Vec<Found>) -> Option<Font> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let style = match (bold, italic) {
+        (false, false) => "Regular"
+        (true, false) => "bold"
+        (false, true) => "italic"
+        (true, true) => "bold:italic"
+    }
+    let found = if ask_fontconfig("fc-match", "$name:style=$style") is .Some(answers) {
+        // It always answers something, so make sure it is the family that was asked for.
+        if !answers[0].1.contains(std.text.lower(name)) { return .None }
+        answers[0].0.clone()
+    } else { find_installed(name, bold, italic)? }
+    if used.contains(found) { return .None }
+    let font = (try read_font(found)).ok()
+    used.push(move found)
     font
 }
 
 /// `name` is `jetbrains`, `plex`, a path to a font file, or an installed family such as `Fira Code`.
-pub fn load_face(name: str) -> Face needs { std.sys.Fs, std.sys.Process } fails { Fault } {
+pub fn load_face(name: str) -> Face needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Fault } {
     if name == "jetbrains" {
         return Face {
             regular: unpack(reelterm.bundled.JETBRAINSMONOREGULAR)?
@@ -56,51 +70,33 @@ pub fn load_face(name: str) -> Face needs { std.sys.Fs, std.sys.Process } fails 
             bold_italic: .Some(unpack(reelterm.bundled.IBMPLEXMONOBOLDITALIC)?)
         }
     }
-    if name.ends_with(".ttf") || name.ends_with(".ttc") || name.ends_with(".otf") { return Face { regular: read_font(name)? } }
-    // fontconfig always answers something, so make sure it is the family that was asked for.
-    let .Some((path, family)) = match_font("$name:style=Regular") else {
-        fail Fault { msg: "cannot look up the font '$name' without fontconfig; install it, or pass a font file" }
-    }
-    if !std.text.lower(family).contains(std.text.lower(name)) {
+    if name.ends_with(".ttf") || name.ends_with(".ttc") || name.ends_with(".otf") { return Face { regular: read_font(Found { path: name.clone(), index: 0 })? } }
+    let used: Vec<Found> = []
+    let .Some(regular) = find_style(name, false, false, mut used) else {
         fail Fault { msg: "no installed font is called '$name' (bundled: jetbrains, plex; or pass a font file)" }
     }
-    let used: Vec<str> = [path.clone()]
     Face {
-        regular: read_font(path)?
-        bold: match_style(name, "bold", mut used)
-        italic: match_style(name, "italic", mut used)
-        bold_italic: match_style(name, "bold:italic", mut used)
+        regular
+        bold: find_style(name, true, false, mut used)
+        italic: find_style(name, false, true, mut used)
+        bold_italic: find_style(name, true, true, mut used)
     }
 }
 
-/// Fonts macOS always has, for when there is no fontconfig to ask.
-priv const SYSTEM_FONTS: [str; 4] = [
-    "/System/Library/Fonts/Apple Color Emoji.ttc"
-    "/System/Library/Fonts/Menlo.ttc"
-    "/System/Library/Fonts/Apple Symbols.ttf"
-    "/System/Library/Fonts/Supplemental/Arial Unicode.ttf"
-]
-
-/// Files of installed fonts that have `cp`, the system's favorite first.
-priv fn fonts_with(cp: u32) -> Vec<str> needs { std.sys.Fs, std.sys.Process } {
+/// Installed typefaces that have `cp`, the system's favorite first.
+priv fn fonts_with(cp: u32) -> Vec<Found> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     let charset = ":charset=${hex_digits(cp)}"
-    let .Some((favorite, _)) = match_font(charset) else {
-        return [p.clone() for p in SYSTEM_FONTS if std.sys.Fs.exists(p) ?? false]
+    let .Some(favorite) = ask_fontconfig("fc-match", charset) else { return installed_with(cp) }
+    let found: Vec<Found> = [favorite[0].0.clone()]
+    if ask_fontconfig("fc-list", charset) is .Some(others) {
+        for (other, _) in others { if found.len() < 6 && !found.contains(other) { found.push(other.clone()) } }
     }
-    let files: Vec<str> = [favorite]
-    let cmd = std.sys.command("fc-list")
-    std.sys.arg(mut cmd, "-f")
-    std.sys.arg(mut cmd, "%{file}\n")
-    std.sys.arg(mut cmd, charset)
-    if (try std.sys.Process.run(cmd)).ok() is .Some(out) {
-        for line in out.stdout.split("\n") { if !line.is_empty() && files.len() < 6 && !files.contains(line) { files.push(line.clone()) } }
-    }
-    files
+    found
 }
 
 /// Adds installed fonts for characters the recording prints and the face lacks. Each lookup costs
 /// a process, so it stops after a handful: past that the text is not missing a font, it is noise.
-pub fn Face.cover(mut f: Face, reel: Reel) needs { std.sys.Fs, std.sys.Process } {
+pub fn Face.cover(mut f: Face, reel: Reel) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     let seen: Set<u32> = Set.new()
     let lookups: u64 = 0
     for e in reel.events {
@@ -117,8 +113,8 @@ pub fn Face.cover(mut f: Face, reel: Reel) needs { std.sys.Fs, std.sys.Process }
             if lookups >= 8 || cp == 0x200d || cp == 0xfe0e || (emoji && before < 0x80) { continue }
             if !seen.insert(if emoji { wanted | 1u32 << 31 } else { cp }) || (if emoji { f.has_emoji(wanted) } else { f.covers(cp) }) { continue }
             lookups += 1
-            for path in fonts_with(wanted) {
-                let .Some(font) = (try read_font(path)).ok() else { continue }
+            for found in fonts_with(wanted) {
+                let .Some(font) = (try read_font(found)).ok() else { continue }
                 if font.glyph(wanted) == 0 || (emoji && !font.colored()) { continue }
                 f.fallbacks.push(font)
                 break

@@ -27,7 +27,7 @@ priv struct Order { number: u64, step: Step }
 pub struct Take {
     pub cols: u64 = 90
     pub rows: u64 = 26
-    priv shell: Vec<str> = ["bash", "--noprofile", "--norc"]
+    priv shell: Vec<str> = take_shell()
     priv env: Vec<(str, str)> = []
     priv steps: Vec<Order> = []
 }
@@ -129,18 +129,15 @@ pub fn Take.parse(text: str) -> Take fails { Fault } {
 priv struct Rehearsal { term: vt.Terminal, capture: Capture, answers: Vec<vt.Event>, chunk: std.bytes.Bytes, ended: bool }
 
 /// Listens to the program for up to `span`, or until `done`, answering what it asks the terminal.
-priv fn Rehearsal.listen(mut s: Rehearsal, mut child: pty.Pty, mut poller: std.sys.Poller, span: u64, done: (vt.Terminal) -> bool)
-    needs { pty.PtySys, std.os.Libc, std.sys.Poll } fails { std.sys.IoError } {
+priv fn Rehearsal.listen(mut s: Rehearsal, mut child: pty.Pty, span: u64, done: (vt.Terminal) -> bool)
+    needs { pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
     let until = std.perf.now_ns() + span
-    let events: Vec<std.sys.PollEvent> = []
     while !s.ended && !done(s.term) {
         let now = std.perf.now_ns()
         if now >= until { break }
-        std.sys.Poll.wait(mut poller, mut events, .Some(until - now))?
-        if events.is_empty() { continue }
         s.chunk.clear()
-        let n = try { child.read_some(mut s.chunk)? } catch {
-            std.sys.IoError { kind: .WouldBlock, .. } => continue
+        let n = try { child.read_within(mut s.chunk, std.time.nanos(until - now))? } catch {
+            std.sys.IoError { kind: .TimedOut, .. } => break
             e => fail e
         }
         if n == 0 { s.ended = true }
@@ -163,9 +160,9 @@ priv fn keystroke(mut seed: u64, c: u8, pace: f64) -> u64 {
 
 /// Performs `t` and records it to `path`.
 pub fn Take.perform(t: Take, path: str, title: str)
-    needs { pty.PtySys, std.os.Libc, std.sys.Poll, std.sys.Fs, std.sys.Env } fails { Fault } {
+    needs { pty.PtySys, std.os.Libc, std.sys.Fs, std.sys.Env } fails { Fault } {
     let env: Vec<(str, str)> = [("TERM", "xterm-256color"), ("COLORTERM", "truecolor"), ("PS1", "$ "), (NESTED_VAR, "1")]
-    for name in ["PATH", "HOME", "LANG"] {
+    for name in take_inherits() {
         if std.sys.Env.var(name) is .Some(value) { env.push((name.clone(), value)) }
     }
     for (name, value) in t.env { env.push((name.clone(), value.clone())) }
@@ -179,15 +176,10 @@ pub fn Take.perform(t: Take, path: str, title: str)
         defer { let _ = child.kill_and_close() }
         let file = create_recording(path)?
         defer { let _ = try std.sys.Fs.close(move file) }
-        let master = pty_fd(child)?
-        std.os.fcntl_nonblocking(master, true) catch { std.os.Errno { code } => fail std.sys.io_of(code, "pty") }
-        let poller = std.sys.Poll.open()?
-        defer { let _ = try std.sys.Poll.close(mut poller) }
-        std.sys.Poll.register(mut poller, master, std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
         let s = Rehearsal { term: move term, capture: Capture.new(t.cols, t.rows, title, .None), answers: [], chunk: std.bytes.Bytes.with_capacity(65_536), ended: false }
         // Let the prompt appear before anyone types.
-        s.listen(mut child, mut poller, 5 * SECOND) { term => !(term.row_text(0).is_empty()) }?
-        s.listen(mut child, mut poller, 600 * MILLI) { _ => false }?
+        s.listen(mut child, 5 * SECOND) { term => !(term.row_text(0).is_empty()) }?
+        s.listen(mut child, 600 * MILLI) { _ => false }?
         let seed: u64 = 20
         let pace = 1.0
         let known: Set<vt.RowKey> = Set.new()
@@ -198,7 +190,7 @@ pub fn Take.perform(t: Take, path: str, title: str)
                     for c in text.chars() {
                         let letter = std.text.from_scalar(c)
                         child.write_all(letter)?
-                        s.listen(mut child, mut poller, keystroke(mut seed, letter.byte(0), pace)) { _ => false }?
+                        s.listen(mut child, keystroke(mut seed, letter.byte(0), pace)) { _ => false }?
                     }
                 }
                 .Press { bytes, times } => {
@@ -211,13 +203,13 @@ pub fn Take.perform(t: Take, path: str, title: str)
                         } else {
                             child.write_all(bytes)?
                         }
-                        s.listen(mut child, mut poller, if times > 1 { 130 * MILLI } else { 30 * MILLI }) { _ => false }?
+                        s.listen(mut child, if times > 1 { 130 * MILLI } else { 30 * MILLI }) { _ => false }?
                     }
                 }
-                .Wait(span) => s.listen(mut child, mut poller, span) { _ => false }?
+                .Wait(span) => s.listen(mut child, span) { _ => false }?
                 .Until { pattern, text } => {
                     let found = false
-                    s.listen(mut child, mut poller, PATIENCE) { term =>
+                    s.listen(mut child, PATIENCE) { term =>
                         each_line(term, known) { l => if pattern.captures(l.text).is_some() { found = true } }
                         found
                     }?

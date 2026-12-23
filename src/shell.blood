@@ -1,0 +1,38 @@
+/// Which shell to run where: the user's own on POSIX, PowerShell on Windows.
+namespace reelterm
+
+/// Whether a program of this name can be started.
+priv fn installed(name: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    for dir in (std.sys.Env.var("PATH") ?? "").split(";") {
+        if !dir.is_empty() && (std.sys.Fs.exists("$dir\\$name") ?? false) { return true }
+    }
+    false
+}
+
+pub fn default_shell() -> str needs { std.sys.Env, std.sys.Fs } {
+    if std.os.target() is .Windows { return if installed("pwsh.exe") { "pwsh.exe" } else { "powershell.exe" } }
+    std.sys.Env.var("SHELL") ?? "/bin/sh"
+}
+
+/// Folder for files that do not outlive the program.
+pub fn scratch_dir() -> str needs { std.sys.Env } {
+    if std.os.target() is .Windows { return std.sys.Env.var("TEMP") ?? "." }
+    std.sys.Env.var("TMPDIR") ?? "/tmp"
+}
+
+/// What a take runs its lines in unless it says: a shell with a plain prompt and nobody's settings.
+pub fn take_shell() -> Vec<str> {
+    if std.os.target() is .Windows { return ["powershell.exe", "-NoLogo", "-NoProfile", "-NoExit", "-Command", "function prompt { '$ ' }"] }
+    ["bash", "--noprofile", "--norc"]
+}
+
+/// What a take inherits from the environment: enough for programs to be found and to start.
+pub fn take_inherits() -> Vec<str> {
+    if std.os.target() is .Windows {
+        return [
+            "PATH", "PATHEXT", "SystemRoot", "SystemDrive", "ComSpec", "TEMP", "TMP", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA"
+            "ProgramData", "ProgramFiles", "ProgramFiles(x86)", "PSModulePath", "PROCESSOR_ARCHITECTURE", "NUMBER_OF_PROCESSORS"
+        ]
+    }
+    ["PATH", "HOME", "LANG"]
+}

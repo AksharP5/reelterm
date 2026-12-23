@@ -36,6 +36,8 @@ pub struct Film {
     priv mixed: Frame
     priv mixing: bool
     priv wiped: u64
+    /// When the cursor was last on screen.
+    priv cursor_at: Option<u64>
 }
 
 /// How long the finished screen stays up, and how long before the end the camera is back out.
@@ -45,6 +47,9 @@ priv const WIPE: u64 = 1000 * MILLI
 /// A redraw can arrive in several writes. A frame waits for the rest if it is this close behind.
 priv const TORN_GAP: u64 = 3 * MILLI
 priv const TORN_MOST: u64 = 8 * MILLI
+
+/// Shells on Windows hide the cursor to redraw the line at every key. Filmed as is, it flickers.
+priv const CURSOR_LINGERS: u64 = 60 * MILLI
 
 /// Prepares `reel` for filming. `zoom` is the closest the camera goes; at 1 it never moves. With
 /// no `shots` the camera directs itself.
@@ -78,6 +83,7 @@ pub fn Film.new(move reel: Reel, move look: Look, move cues: Vec<Cue>, shape: Sh
         mixed: Frame { space: shape.space, width: 0, height: 0, data: [] }
         mixing: false
         wiped: 0
+        cursor_at: .None
     }
 }
 
@@ -122,8 +128,10 @@ pub fn Film.advance(mut f: Film, index: u64) -> bool needs { std.tasks.Tasks } {
     let target = f.shots[shot]
     let masks = if hold { [] } else { f.veil.masks(f.term) }
     let changed = false
+    if f.term.modes().cursor_visible { f.cursor_at = .Some(now) }
+    let redrawing = if f.cursor_at is .Some(at) { at != now && now - at < CURSOR_LINGERS } else { false }
     for p in mut f.prints {
-        if !hold { p.stage.show(f.term, masks) }
+        if !hold { p.stage.show(f.term, masks, redrawing) }
         p.shot = shot
         if p.shoot(target, if index == 0 { 0.0 } else { dt }) { changed = true }
     }

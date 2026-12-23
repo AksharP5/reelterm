@@ -5,8 +5,18 @@ test "a terminal too large for the film's size is drawn whole" {
         let stage = Stage.new(Look { theme: load_theme("ember")?, face: load_face("plex")?, title: "large" }, .Rgb, 320, 180, 1.0, 200, 60)
         let t = vt.Terminal.new(60, 200)
         t.feed_str("\x1b[60;200Hx")
-        stage.show(t, [])
+        stage.show(t, [], false)
         assert stage.grid_y + 60 * stage.atlas.cell_h <= stage.height
         assert stage.grid_x + 200 * stage.atlas.cell_w <= stage.width
+    }
+}
+
+test "a cursor hidden only while a line is redrawn does not flicker" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        // PowerShell does this at every key.
+        let reel = Reel.parse("{\"version\":2,\"width\":20,\"height\":5}\n[0.5,\"o\",\"\\u001b[?25l\"]\n[0.516,\"o\",\"\\u001b[?25h\"]\n")?
+        let look = Look { theme: load_theme("ember")?, face: load_face("plex")?, title: "" }
+        let film = Film.new(move reel, move look, [], Shape { width: 320, height: 180, fps: 240, space: .Rgb }, 1.0, [], Veil.new(false, [])?)
+        for i in 0..film.frames { assert !film.advance(i) || i == 0 }
     }
 }

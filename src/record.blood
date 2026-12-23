@@ -5,67 +5,37 @@ namespace reelterm
 /// Set in the recorded program's environment, so a recording inside a recording is refused.
 pub const NESTED_VAR: str = "REELTERM_RECORDING"
 
-priv const TTY: u64 = 1
-priv const CHILD: u64 = 2
-priv const SIGNAL: u64 = 3
 /// How often an idle session checks for a resize and flushes to disk.
 priv const TICK: u64 = 100 * MILLI
 /// Keys and pastes are handed over in pieces a PTY always has room for once it reports space.
 priv const INPUT_CHUNK: u64 = 512
-
-pub fn pty_fd(p: pty.Pty) -> i32 fails { std.sys.IoError } {
-    match p.wait_handle() {
-        .PosixFd(fd) => fd
-        .WindowsPipe(_) => fail std.sys.io(.Invalid, "pty")
-    }
-}
 
 priv fn child_size(size: std.sys.Winsize) -> pty.WinSize {
     pty.WinSize { rows: size.rows, cols: size.cols, xpixel: size.x_pixels, ypixel: size.y_pixels }
 }
 
 /// Relays between the terminal and the child until the child hangs up or a signal ends the run.
-priv fn relay(mut child: pty.Pty, tty: std.os.Fd, file: std.os.Fd, signals: std.sys.SignalWatcher, mut take: Capture, size: std.sys.Winsize)
-    needs { pty.PtySys, std.os.Libc, std.sys.Poll, std.sys.Tty, std.sys.Fs, std.sys.Signals }
+priv fn relay(mut child: pty.Pty, mut console: Console, mut watch: Watch, file: std.os.Fd, mut take: Capture, size: std.sys.Winsize)
+    needs { WinConsole, pty.PtySys, std.os.Libc, std.sys.Poll, std.sys.Tty, std.sys.Fs, std.sys.Signals }
     fails { std.sys.IoError } {
-    let master = pty_fd(child)?
-    std.os.fcntl_nonblocking(master, true) catch { std.os.Errno { code } => fail std.sys.io_of(code, "pty") }
-    let poller = std.sys.Poll.open()?
-    defer { let _ = try std.sys.Poll.close(mut poller) }
-    let readable = std.sys.Interest.of(.Readable)
-    std.sys.Poll.register_fd(mut poller, tty.borrow(), std.sys.Token { raw: TTY }, readable)?
-    std.sys.Poll.register(mut poller, master, std.sys.Token { raw: CHILD }, readable)?
-    if std.sys.Signals.poll_fd(signals) is .Some(fd) {
-        std.sys.Poll.register_fd(mut poller, fd, std.sys.Token { raw: SIGNAL }, readable)?
-    }
-
-    let events: Vec<std.sys.PollEvent> = []
     let screen = std.bytes.Bytes.with_capacity(65_536)
     let typed = std.bytes.Bytes.new()
     let grid = size
     let flushed: u64 = 0
-    let blocked = false
     loop {
-        std.sys.Poll.wait(mut poller, mut events, .Some(TICK))?
-        let now = std.sys.Tty.winsize(tty)?
+        let ready = watch.wait(console, !typed.is_empty(), .Some(TICK))?
+        let now = console.size()?
         if (now.rows != grid.rows || now.cols != grid.cols) && now.rows > 0 && now.cols > 0 {
             grid = now
             child.resize(child_size(now))?
             take.resize(now.cols.to_u64(), now.rows.to_u64())
         }
-        for e in events {
-            if e.token.raw == SIGNAL { return }
-            if e.token.raw == TTY {
-                if std.sys.Fs.read_some(tty, mut typed)? == 0 { return }
-            }
-            if e.token.raw == CHILD && (e.readable || e.hangup) {
-                screen.clear()
-                let n = try { child.read_some(mut screen)? } catch {
-                    std.sys.IoError { kind: .WouldBlock, .. } => continue
-                    err => fail err
-                }
+        if ready.stop || (ready.keys && !console.read(mut typed)?) { return }
+        if ready.child {
+            screen.clear()
+            if read_now(mut child, mut screen)? is .Some(n) {
                 if n == 0 { return }
-                std.sys.Fs.write_all(tty, screen)?
+                console.write(screen)?
                 take.output(screen)
             }
         }
@@ -77,13 +47,6 @@ priv fn relay(mut child: pty.Pty, tty: std.os.Fd, file: std.os.Fd, signals: std.
             }
             typed.consume(sent)
         }
-        // Ask for room only while something waits for it, or an idle PTY would wake us forever.
-        let waiting = !typed.is_empty()
-        if waiting != blocked {
-            blocked = waiting
-            let want = if waiting { readable.with(.Writable) } else { readable }
-            std.sys.Poll.modify(mut poller, master, std.sys.Token { raw: CHILD }, want)?
-        }
         let t = take.elapsed()
         if take.pending.len() >= FLUSH_BYTES || t - flushed >= TICK {
             take.flush(file)?
@@ -92,9 +55,18 @@ priv fn relay(mut child: pty.Pty, tty: std.os.Fd, file: std.os.Fd, signals: std.
     }
 }
 
+/// What the child has printed so far, without waiting for more. No bytes means it hung up.
+priv fn read_now(mut child: pty.Pty, mut into: std.bytes.Bytes) -> Option<u64> needs { pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
+    try { .Some(child.read_within(mut into, std.time.millis(0))?) } catch {
+        std.sys.IoError { kind: .WouldBlock | .TimedOut, .. } => .None
+        err => fail err
+    }
+}
+
 pub struct RecordOptions {
     pub path: str
-    pub command: Vec<str> = []
+    /// A line for the system's command shell, or nothing for the user's own shell.
+    pub command: Option<str> = .None
     pub title: str = ""
 }
 
@@ -105,46 +77,38 @@ pub fn create_recording(path: str) -> std.os.Fd needs { std.sys.Fs } fails { std
     file
 }
 
-/// The terminal we run in. macOS cannot wait for input on `/dev/tty`, only on the terminal itself,
-/// so a standard stream that is one comes first.
-priv fn open_terminal() -> std.os.Fd needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
-    for i in 0..3i32 {
-        if !std.sys.Stdio.is_tty(i) { continue }
-        if (try std.sys.Fs.open("/dev/fd/$i", .ReadWrite)).ok() is .Some(tty) { return tty }
-    }
-    std.sys.Fs.open("/dev/tty", .ReadWrite)?
-}
-
 /// Records until the program exits, and answers how it ended.
 pub fn record(o: RecordOptions) -> pty.ExitStatus
-    needs { pty.PtySys, std.os.Libc, std.sys.Poll, std.sys.Tty, std.sys.Fs, std.sys.Signals, std.sys.Env, std.sys.Stdio }
+    needs { WinConsole, pty.PtySys, std.os.Libc, std.sys.Poll, std.sys.Tty, std.sys.Fs, std.sys.Signals, std.sys.Env, std.sys.Stdio }
     fails { Fault } {
     if std.sys.Env.var(NESTED_VAR) is .Some(_) {
         fail Fault { msg: "already recording; finish this session (exit) before starting another" }
     }
-    let command = o.command.clone()
-    if command.is_empty() { command.push(std.sys.Env.var("SHELL") ?? "/bin/sh") }
     try {
-        let tty = open_terminal() catch {
+        let console = Console.open() catch {
             _ => fail Fault { msg: "record needs a terminal; use --take to record a script without one" }
         }
-        defer { let _ = try std.sys.Fs.close(move tty) }
-        let size = std.sys.Tty.winsize(tty)?
+        defer { let _ = try console.close() }
+        let size = console.size()?
         let options = pty.SpawnOptions.new(child_size(size))
         options.env = .Overlay([(NESTED_VAR, "1")])
-        let child = pty.Pty.spawn(command[0], command.view_of()[1..], options)?
+        let child = if o.command is .Some(line) {
+            if std.os.target() is .Windows {
+                // cmd has its own idea of quotes, so the line has to reach it untouched.
+                options.raw_win_args = .Some("/d /s /c \"$line\"")
+                pty.Pty.spawn("cmd.exe", [], options)?
+            } else { pty.Pty.spawn("/bin/sh", ["-c", line.clone()], options)? }
+        } else { pty.Pty.spawn(default_shell(), [], options)? }
         errdefer { let _ = child.kill_and_close() }
         let file = create_recording(o.path)?
         defer { let _ = try std.sys.Fs.close(move file) }
         let cell = (size.x_pixels.to_u64() / std.num.max(size.cols.to_u64(), 1), size.y_pixels.to_u64() / std.num.max(size.rows.to_u64(), 1))
         let take = Capture.new(size.cols.to_u64(), size.rows.to_u64(), o.title, if cell.0 > 0 && cell.1 > 0 { .Some(cell) } else { .None })
         // Opened after the spawn, so the child never inherits our signal handling.
-        let signals = std.sys.Signals.open([.Term, .Hup, .Int])?
-        defer { let _ = try signals.close() }
-        let saved = std.sys.Tty.raw_mode(tty)?
-        let ended = try relay(mut child, tty, file, signals, mut take, size)
-        std.sys.Tty.restore(tty, saved)?
-        ended?
+        let watch = Watch.open(console, .Some(child.wait_handle()))?
+        defer { watch.close() }
+        console.raw()?
+        relay(mut child, mut console, mut watch, file, mut take, size)?
         take.finish()
         take.flush(file)?
         child.close()

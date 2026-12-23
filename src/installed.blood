@@ -1,0 +1,116 @@
+/// The fonts installed on a system without fontconfig: Windows, and most Macs.
+namespace reelterm
+
+/// One typeface: the file it is in, and which of the file's typefaces it is.
+@derive(std.Eq)
+pub struct Found { pub path: str, pub index: u64 }
+
+/// Checked before the rest, in this order, for a character the chosen font lacks.
+priv const FAVORITES: [str; 9] = [
+    "Apple Color Emoji.ttc"
+    "Menlo.ttc"
+    "Apple Symbols.ttf"
+    "Arial Unicode.ttf"
+    "seguiemj.ttf"
+    "consola.ttf"
+    "seguisym.ttf"
+    "segoeui.ttf"
+    "tahoma.ttf"
+]
+
+priv fn font_folders() -> Vec<str> needs { std.sys.Env } {
+    if std.os.target() is .Windows {
+        return ["${std.sys.Env.var("LOCALAPPDATA") ?? ""}\\Microsoft\\Windows\\Fonts", "${std.sys.Env.var("SystemRoot") ?? "C:\\Windows"}\\Fonts"]
+    }
+    if std.os.target() is .MacOs {
+        return ["${std.sys.Env.var("HOME") ?? ""}/Library/Fonts", "/Library/Fonts", "/System/Library/Fonts", "/System/Library/Fonts/Supplemental"]
+    }
+    []
+}
+
+/// Every installed font file, the favorites first.
+priv fn font_files() -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    let files: Vec<str> = []
+    for folder in font_folders() {
+        let .Some(entries) = (try std.sys.Fs.list(folder)).ok() else { continue }
+        for e in entries {
+            let name = std.text.lower(e.name)
+            if !(name.ends_with(".ttf") || name.ends_with(".ttc") || name.ends_with(".otf")) { continue }
+            let path = "$folder/${e.name}"
+            files.push(path)
+        }
+    }
+    files.sort()
+    let first: Vec<str> = []
+    for name in FAVORITES { for path in files { if path.ends_with("/$name") { first.push(path.clone()) } } }
+    for path in files { if !first.contains(path) { first.push(path.clone()) } }
+    first
+}
+
+/// Calls `see` with the bytes of each installed file and where each of its typefaces starts, until
+/// it answers true. The files are mapped, so only the parts looked at are read.
+priv fn each_installed(see: (str, [u8], u64, u64) -> bool) needs { std.sys.Env, std.sys.Fs } {
+    for path in font_files() {
+        let .Some(map) = (try std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(path))).ok() else { continue }
+        defer { let _ = try map.close() }
+        let d = map.view_of()
+        for index in 0..typefaces(d) { if see(path, d, typeface(d, index), index) { return } }
+    }
+}
+
+/// Whether the typeface at `dir` goes by `name`, whatever its style.
+priv fn is_family(d: [u8], dir: u64, name: str) -> bool {
+    let names = table(d, dir, b"name")
+    if names == 0 { return false }
+    let strings = names + u16_at(d, names + 4)
+    for i in 0..u16_at(d, names + 2) {
+        let at = names + 6 + i * 12
+        let id = u16_at(d, at + 6)
+        if id != 1 && id != 16 { continue }
+        let from = strings + u16_at(d, at + 10)
+        let to = from + u16_at(d, at + 8)
+        if to > d.len() { continue }
+        // Names are UTF-16, but for a few old ones for the Mac.
+        let step: u64 = if u16_at(d, at) == 1 { 1 } else { 2 }
+        let text = ""
+        while from + step <= to {
+            text.push(std.text.from_scalar(if step == 1 { d[from].to_u32() } else { u16_at(d, from).to_u32() }))
+            from += step
+        }
+        if std.text.lower(text) == name { return true }
+    }
+    false
+}
+
+/// The closest installed typeface to a family and style.
+pub fn find_installed(family: str, bold: bool, italic: bool) -> Option<Found> needs { std.sys.Env, std.sys.Fs } {
+    let name = std.text.lower(family)
+    let best: Option<Found> = .None
+    let far: u64 = 200
+    each_installed { path, d, dir, index =>
+        if is_family(d, dir, name) {
+            let os2 = table(d, dir, b"OS/2")
+            let weight = u16_at(d, os2 + 4)
+            let wanted: u64 = if bold { 700 } else { 400 }
+            let slanted = u16_at(d, os2 + 62) & 1 != 0
+            let off = if weight > wanted { weight - wanted } else { wanted - weight }
+            if slanted == italic && off < far {
+                far = off
+                best = .Some(Found { path: path.clone(), index })
+            }
+        }
+        far == 0
+    }
+    best
+}
+
+/// Up to six installed typefaces of ordinary weight that have `cp`.
+pub fn installed_with(cp: u32) -> Vec<Found> needs { std.sys.Env, std.sys.Fs } {
+    let found: Vec<Found> = []
+    each_installed { path, d, dir, index =>
+        let weight = u16_at(d, table(d, dir, b"OS/2") + 4)
+        if index == 0 && weight >= 350 && weight <= 500 && (Letters.find(d, table(d, dir, b"cmap"))).glyph(d, cp) != 0 { found.push(Found { path: path.clone(), index }) }
+        found.len() == 6
+    }
+    found
+}
