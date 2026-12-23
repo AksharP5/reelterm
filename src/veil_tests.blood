@@ -103,7 +103,7 @@ test "credentials of all kinds are hidden, and what looks like them is not" {
         for part in ["xb-", "AbCd", "aBcD", "hunter2", "dog", "fleas", "x7Kq", "lovelace", "YWRh"] { assert !screen.contains(part) }
         assert screen.contains("#")
     }
-    for line in ["tokens: 1234 in, 56 out", "git clone git@github.com:a/b", "a basic understanding", "sketch_of_a_long_function_name", "--token-file path/to/file", "password: ", "password=$$DB_PASSWORD", "http://localhost:5173/@vite/client", "docker run -u 1000:1000 app"] {
+    for line in ["tokens: 1234 in, 56 out", "git clone git@github.com:a/b", "a basic understanding", "sketch_of_a_long_function_name", "--token-file path/to/file", "password: ", "password=$$DB_PASSWORD", "http://localhost:5173/@vite/client", "docker run -u 1000:1000 app", "--token <TOKEN>  API token", "passwd: password updated"] {
         let screen = veiled(Reel { cols: 100, rows: 2, events: [Event { at: 0, what: .Output(line.clone()) }] }, [])?[0].clone()
         assert !screen.contains("#")
     }

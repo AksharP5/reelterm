@@ -40,7 +40,7 @@ priv const DISTINCT: u64 = 6
 /// A word this long inside a private key is not prose.
 priv const KEY_RUN: u64 = 16
 /// What stands where a secret would in code: `token: string` hides nothing.
-priv const PLAIN: [str; 14] = ["string", "str", "bytes", "number", "bool", "boolean", "null", "none", "nil", "undefined", "true", "false", "required", "optional"]
+priv const PLAIN: [str; 15] = ["password", "string", "str", "bytes", "number", "bool", "boolean", "null", "none", "nil", "undefined", "true", "false", "required", "optional"]
 /// This much of a secret is hidden wherever it appears, as when a table cuts it off.
 priv const TELLING: u64 = 8
 
@@ -140,8 +140,10 @@ priv fn distinct(text: str) -> bool {
     false
 }
 
-/// Whether `text` is a word of code, with whatever punctuation surrounds it there.
+/// Whether `text` is a word of code, with whatever punctuation surrounds it there, or stands for a value in
+/// a program's help, as in `--token <TOKEN>`.
 priv fn plain(text: str) -> bool {
+    if text.starts_with("<") && text.ends_with(">") { return true }
     let word = std.text.lower(text.trim_matches("()<>[]{}?;,."))
     for p in PLAIN { if word == p { return true } }
     false
