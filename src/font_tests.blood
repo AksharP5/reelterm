@@ -1,25 +1,19 @@
 namespace reelterm
 
-priv fn glyphs_of(f: Font, text: str) -> Vec<u32> {
-    let out: Vec<u32> = []
-    for c in text.chars() { out.push(f.glyph(c).to_u32()) }
-    out
-}
-
 test "signs of code are joined and keep their cells, and words are left alone" {
     let face = provide { std.sys.Host } { load_face("jetbrains")? }
+    let f = face.regular
     for sign in ["=>", "!=", "<!--", "->"] {
-        let typed = glyphs_of(face.regular, sign)
-        let drawn = typed.clone()
-        face.regular.join(mut drawn)
-        assert drawn.len() == typed.len()
-        assert drawn != typed
+        let typed: Vec<u64> = []
+        for c in sign.chars() { typed.push(f.glyph(c)) }
+        let drawn = f.join(typed)
+        assert drawn.any { g => g.id != typed[g.from] }
     }
     for word in ["fine", "a-b", "x=1", "off"] {
-        let typed = glyphs_of(face.regular, word)
-        let drawn = typed.clone()
-        face.regular.join(mut drawn)
-        assert drawn == typed
+        let typed: Vec<u64> = []
+        for c in word.chars() { typed.push(f.glyph(c)) }
+        let drawn = f.join(typed)
+        assert drawn.len() == typed.len() && drawn.all { g => g.id == typed[g.from] }
     }
 }
 

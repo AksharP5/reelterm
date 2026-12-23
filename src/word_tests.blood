@@ -1,0 +1,45 @@
+namespace reelterm
+
+/// A line as it is seen.
+priv fn seen(typed: str) -> str {
+    let line = chars_of(typed)
+    let runs = runs_of(line)
+    let out = ""
+    for i in drawing_order(runs) { std.text.push_scalar(mut out, if runs[i] == 1 { mirror(line[i]) } else { line[i] }) }
+    out
+}
+
+test "text that runs from right to left is put in the order it is seen" {
+    // Hebrew letters alef, bet, gimel. Numbers and foreign words inside keep their own order.
+    assert seen("a \u{5d0}\u{5d1}\u{5d2} b") == "a \u{5d2}\u{5d1}\u{5d0} b"
+    assert seen("\u{5d0}\u{5d1} 12.5% \u{5d2}") == "\u{5d2} 12.5% \u{5d1}\u{5d0}"
+    assert seen("a (\u{5d0}\u{5d1}) 12 \u{5d2}") == "a (\u{5d1}\u{5d0}) \u{5d2} 12"
+    assert seen("\u{5d0} (\u{5d1}) \u{5d2}") == "\u{5d2} (\u{5d1}) \u{5d0}"
+    // The columns of a table stay where they are.
+    assert seen("| \u{5d0}\u{5d1} | \u{5d2} |") == "| \u{5d1}\u{5d0} | \u{5d2} |"
+    assert seen("\u{5d0}\u{5d1}  \u{5d2}") == "\u{5d1}\u{5d0}  \u{5d2}"
+    assert seen("f(x) <b> [1]") == "f(x) <b> [1]"
+}
+
+test "words of joined and stacked scripts are the glyphs, in the places, that HarfBuzz gives" {
+    // A few letters each of Noto Naskh Arabic and Noto Sans Devanagari.
+    let arabic = provide { std.sys.Host } { Font.parse(std.sys.Fs.read("tests/arabic.ttf")?, 0)? }
+    let hindi = provide { std.sys.Host } { Font.parse(std.sys.Fs.read("tests/devanagari.ttf")?, 0)? }
+    let expected: Vec<(str, Vec<(u64, i64, i64)>, i64)> = [
+        // With a ligature, with dots that are glyphs of their own, and with a vowel sign.
+        ("السلام", [(2, 1974, 0), (30, 1762, 0), (20, 1099, 0), (29, 789, 0), (5, 489, 0), (32, 0, 0)], 2212)
+        ("عربي", [(25, 1366, 0), (17, 962, 0), (10, 687, 0), (42, 757, -31), (39, 0, 0), (43, 158, -254)], 1871)
+        ("مَرحبا", [(37, 1585, 0), (44, 1742, -196), (17, 1181, 0), (15, 545, 0), (8, 253, 0), (42, 343, -31), (3, 0, 0)], 2041)
+        // A vowel sign drawn before its consonant, half letters, and an r that goes on top.
+        ("हिन्दी", [(52, 0, 0), (11, 259, 0), (16, 790, 0), (6, 1099, 0), (3, 1630, 0)], 1889)
+        ("क्षत्रिय", [(12, 0, 0), (53, 717, 0), (22, 976, 0), (8, 1528, 0)], 2108)
+        ("र्कि", [(67, 0, 0), (4, 259, 0), (82, 1027, 0)], 1027)
+    ]
+    for (word, glyphs, width) in expected {
+        let chars = chars_of(word)
+        let script = script_of(chars[0]).get()?
+        let laid = if script.kind is .Joined { arabic.word(chars, script) } else { hindi.word(chars, script) }
+        assert [(g.0, g.1.to_i64(), g.2.to_i64()) for g in laid.glyphs] == glyphs
+        assert laid.width.to_i64() == width
+    }
+}

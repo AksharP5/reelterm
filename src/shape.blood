@@ -1,59 +1,120 @@
 /// Shaping: the part of a font that joins characters. It turns `!=` into one sign, a family of
-/// emoji into one picture, and tells an accent where to sit. Like the rest of the font code it
-/// reads bounds-checked, so a damaged table joins nothing.
+/// emoji into one picture and Arabic letters into a word, and tells an accent where to sit. Like
+/// the rest of the font code it reads bounds-checked, so a damaged table joins nothing.
 namespace reelterm
 
-/// The substitutions some features of a font switch on, in the order they apply.
-pub struct Shaper {
-    /// Where the font keeps all its lookups; a contextual one names others by number.
-    list: u64
-    on: Vec<u64>
-    /// Whether any lookup can start at each glyph, so that most text is never looked at twice.
-    starts: Vec<bool>
+/// One glyph of a run of text on its way to being drawn.
+@derive(Copy)
+pub struct Glyph {
+    pub id: u64
+    /// Which character of the text it came from.
+    pub from: u64
+    /// The features it may take, as bits. Every glyph has `EVERYWHERE`.
+    takes: u32 = EVERYWHERE
+    /// What the font says it is: 1 is a letter, 2 a ligature, 3 a mark.
+    kind: u64 = 0
+    /// The ligature it is or sits on, which part of that it belongs to, and how many it has.
+    joined: u64 = 0
+    part: u64 = 0
+    parts: u64 = 1
+    /// Its role in a syllable, and its place there.
+    role: Role = .Other
+    place: u8 = 0
+    /// In font units: how far to the next glyph, how far it is moved, and the glyph it hangs on.
+    advance: i64 = 0
+    x: i64 = 0
+    y: i64 = 0
+    on: Option<u64> = .None
+    /// The letter whose height this one's is counted from, where strokes connect.
+    rests: Option<u64> = .None
 }
 
-/// The place of a glyph that was joined into one before it.
-pub const JOINED: u32 = 0xffff
+pub const EVERYWHERE: u32 = 1
+
+/// Where a font keeps the tables that join and place its glyphs. Zero for one it lacks.
+@derive(Copy)
+pub struct Joiner { pub gsub: u64, pub gpos: u64, pub gdef: u64 }
 
 /// How deep contextual lookups may call each other.
 priv const DEEPEST: u64 = 4
+/// A damaged font could go on adding glyphs, or send a lookup through millions of rules. This many
+/// rules may be tried for each glyph of a run, far more than any real font needs.
+priv const LONGEST_RUN: u64 = 2048
+priv const TRIES: u64 = 4096
 
-/// The lookups `tags` switch on in a GSUB or GPOS table, for Latin text or by default.
-priv fn lookups(d: [u8], table: u64, tags: [[u8]]) -> Vec<u64> {
-    if table == 0 { return [] }
-    let scripts = table + u16_at(d, table + 4)
-    let features = table + u16_at(d, table + 6)
-    let list = table + u16_at(d, table + 8)
-    let script: u64 = 0
-    for i in 0..u16_at(d, scripts) {
-        let at = scripts + 2 + i * 6
-        if at + 6 > d.len() { break }
-        if script == 0 || d[at..at + 4].eq(b"latn") { script = scripts + u16_at(d, at + 4) }
-    }
-    if script == 0 || u16_at(d, script) == 0 { return [] }
-    let language = script + u16_at(d, script)
-    let numbers: Vec<u64> = []
-    for i in 0..u16_at(d, language + 4) {
-        let at = features + 2 + u16_at(d, language + 6 + i * 2) * 6
-        if at + 6 > d.len() { continue }
-        let wanted = false
-        for tag in tags { if d[at..at + 4].eq(tag) { wanted = true } }
-        if !wanted { continue }
-        let feature = features + u16_at(d, at + 4)
-        for k in 0..u16_at(d, feature + 2) {
-            let n = u16_at(d, feature + 4 + k * 2)
-            if !numbers.contains(n) { numbers.push(n) }
+/// How many features a script, and lookups a feature, are read from a font. Real ones have fewer.
+priv const MOST_LISTED: u64 = 1024
+
+/// A script's own features in a GSUB or GPOS table, by the first of `scripts` that the font knows.
+priv fn language(d: [u8], table: u64, scripts: [[u8; 4]]) -> Option<u64> {
+    if table == 0 { return .None }
+    let list = table + u16_at(d, table + 4)
+    for wanted in scripts {
+        for i in 0..u16_at(d, list) {
+            let at = list + 2 + i * 6
+            if at + 6 > d.len() { break }
+            if !d[at..at + 4].eq(wanted) { continue }
+            let script = list + u16_at(d, at + 4)
+            return if u16_at(d, script) == 0 { .None } else { .Some(script + u16_at(d, script)) }
         }
     }
-    numbers.sort()
-    [list + u16_at(d, list + 2 + n * 2) for n in numbers]
+    .None
 }
 
-/// Subtable `i` of a lookup as `(type, offset)`. `extension` is the type that only points on.
-priv fn subtable(d: [u8], lookup: u64, i: u64, extension: u64) -> (u64, u64) {
-    let kind = u16_at(d, lookup)
-    let at = lookup + u16_at(d, lookup + 6 + i * 2)
-    if kind == extension { (u16_at(d, at + 2), at + u32_at(d, at + 4)) } else { (kind, at) }
+/// Whether the font has rules for one of these scripts.
+pub fn Joiner.knows(j: Joiner, d: [u8], scripts: [[u8; 4]]) -> bool { language(d, j.gsub, scripts).is_some() }
+
+/// The lookups that `features` switch on, each with the glyphs it is for, in the order they apply.
+priv fn lookups(d: [u8], table: u64, scripts: [[u8; 4]], features: [([u8; 4], u32)]) -> Vec<(u64, u32)> {
+    let .Some(language) = language(d, table, scripts) else { return [] }
+    let all = table + u16_at(d, table + 6)
+    let found: Vec<u32> = Vec.filled(u16_at(d, table + u16_at(d, table + 8)), 0)
+    for i in 0..std.num.min(u16_at(d, language + 4), MOST_LISTED) {
+        let at = all + 2 + u16_at(d, language + 6 + i * 2) * 6
+        if at + 6 > d.len() { continue }
+        for (tag, takes) in features {
+            if !d[at..at + 4].eq(tag) { continue }
+            let feature = all + u16_at(d, at + 4)
+            for k in 0..std.num.min(u16_at(d, feature + 2), MOST_LISTED) {
+                let n = u16_at(d, feature + 4 + k * 2)
+                if n < found.len() { found[n] = found[n] | takes }
+            }
+        }
+    }
+    [(n, found[n]) for n in 0..found.len() if found[n] != 0]
+}
+
+/// Counts one more thing tried, and says whether it is time to give up.
+priv fn tired(mut patience: u64) -> bool {
+    if patience == 0 { return true }
+    patience -= 1
+    false
+}
+
+/// One lookup being applied to a run.
+@derive(Copy)
+priv struct Pass {
+    j: Joiner
+    /// GPOS moves glyphs, GSUB replaces them.
+    moves: bool
+    lookup: u64
+    takes: u32
+    backwards: bool
+    depth: u64
+}
+
+/// The lookups of a table; a contextual one names others by number.
+priv fn Pass.numbered(p: Pass, d: [u8], n: u64) -> Pass {
+    let table = if p.moves { p.j.gpos } else { p.j.gsub }
+    let list = table + u16_at(d, table + 8)
+    Pass { lookup: list + u16_at(d, list + 2 + n * 2), ..p }
+}
+
+/// Subtable `i` as `(type, offset)`. One type only points on, to where there is more room.
+priv fn Pass.subtable(p: Pass, d: [u8], i: u64) -> (u64, u64) {
+    let kind = u16_at(d, p.lookup)
+    let at = p.lookup + u16_at(d, p.lookup + 6 + i * 2)
+    if kind == (if p.moves { 9 } else { 7 }) { (u16_at(d, at + 2), at + u32_at(d, at + 4)) } else { (kind, at) }
 }
 
 /// A glyph's position in a coverage table.
@@ -79,9 +140,12 @@ priv fn class_of(d: [u8], at: u64, glyph: u64) -> u64 {
         if glyph < first || glyph >= first + u16_at(d, at + 4) { return 0 }
         return u16_at(d, at + 6 + (glyph - first) * 2)
     }
-    for i in 0..u16_at(d, at + 2) {
-        let here = at + 4 + i * 6
-        if glyph >= u16_at(d, here) && glyph <= u16_at(d, here + 2) { return u16_at(d, here + 4) }
+    let lo: u64 = 0
+    let hi = u16_at(d, at + 2)
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let here = at + 4 + mid * 6
+        if glyph < u16_at(d, here) { hi = mid } else if glyph > u16_at(d, here + 2) { lo = mid + 1 } else { return u16_at(d, here + 4) }
     }
     0
 }
@@ -96,42 +160,64 @@ priv enum Terms { Glyphs, Classes([u64; 3]), Coverages(u64) }
 @derive(Copy)
 priv struct Rule { terms: Terms, before: (u64, u64), middle: (u64, u64), after: (u64, u64), implied: u64, records: (u64, u64) }
 
-priv fn Rule.holds(r: Rule, d: [u8], part: u64, at: u64, glyph: u32) -> bool {
+priv fn Rule.holds(r: Rule, d: [u8], part: u64, at: u64, glyph: u64) -> bool {
     let term = u16_at(d, at)
-    let g = glyph.to_u64()
     match r.terms {
-        .Glyphs => term == g
-        .Classes(tables) => class_of(d, tables[part], g) == term
-        .Coverages(base) => coverage(d, base + term, g).is_some()
+        .Glyphs => term == glyph
+        .Classes(tables) => class_of(d, tables[part], glyph) == term
+        .Coverages(base) => coverage(d, base + term, glyph).is_some()
     }
 }
 
-/// The next glyph after `i` that still stands for something.
-priv fn after(run: [u32], i: u64) -> u64 {
+/// Whether the lookup looks past `g` as if it was not there.
+priv fn Pass.ignores(p: Pass, d: [u8], g: Glyph) -> bool {
+    let flags = u16_at(d, p.lookup + 2)
+    if g.kind == 1 { return flags & 2 != 0 }
+    if g.kind == 2 { return flags & 4 != 0 }
+    if g.kind != 3 { return false }
+    if flags & 8 != 0 { return true }
+    if flags & 0x10 != 0 {
+        let sets = p.j.gdef + u16_at(d, p.j.gdef + 12)
+        let set = u16_at(d, p.lookup + 6 + u16_at(d, p.lookup + 4) * 2)
+        return coverage(d, sets + u32_at(d, sets + 4 + set * 4), g.id).is_none()
+    }
+    flags >> 8 != 0 && class_of(d, p.j.gdef + u16_at(d, p.j.gdef + 10), g.id) != flags >> 8
+}
+
+/// The next glyph after `i` that the lookup looks at, or the end.
+priv fn Pass.after(p: Pass, d: [u8], run: [Glyph], i: u64) -> u64 {
     let k = i + 1
-    while k < run.len() && run[k] == JOINED { k += 1 }
+    while k < run.len() && p.ignores(d, run[k]) { k += 1 }
     k
 }
 
+priv fn Pass.before(p: Pass, d: [u8], run: [Glyph], i: u64) -> Option<u64> {
+    let k = i
+    while k > 0 {
+        k -= 1
+        if !p.ignores(d, run[k]) { return .Some(k) }
+    }
+    .None
+}
+
 /// Where the rule's glyphs are if it holds at `i`.
-priv fn Rule.places(r: Rule, d: [u8], run: [u32], i: u64) -> Option<Vec<u64>> {
+priv fn Pass.places(p: Pass, d: [u8], r: Rule, run: [Glyph], i: u64) -> Option<Vec<u64>> {
     let places: Vec<u64> = [i]
-    if r.implied == 0 && !r.holds(d, 1, r.middle.1, run[i]) { return .None }
+    if r.implied == 0 && !r.holds(d, 1, r.middle.1, run[i].id) { return .None }
     let at = i
     for k in 1..std.num.max(r.middle.0, 1) {
-        at = after(run, at)
-        if at >= run.len() || !r.holds(d, 1, r.middle.1 + (k - r.implied) * 2, run[at]) { return .None }
+        at = p.after(d, run, at)
+        if at >= run.len() || run[at].takes & p.takes == 0 || !r.holds(d, 1, r.middle.1 + (k - r.implied) * 2, run[at].id) { return .None }
         places.push(at)
     }
     for k in 0..r.after.0 {
-        at = after(run, at)
-        if at >= run.len() || !r.holds(d, 2, r.after.1 + k * 2, run[at]) { return .None }
+        at = p.after(d, run, at)
+        if at >= run.len() || !r.holds(d, 2, r.after.1 + k * 2, run[at].id) { return .None }
     }
     at = i
     for k in 0..r.before.0 {
-        while at > 0 && run[at - 1] == JOINED { at -= 1 }
-        if at == 0 || !r.holds(d, 0, r.before.1 + k * 2, run[at - 1]) { return .None }
-        at -= 1
+        at = p.before(d, run, at)?
+        if !r.holds(d, 0, r.before.1 + k * 2, run[at].id) { return .None }
     }
     .Some(places)
 }
@@ -153,22 +239,36 @@ priv fn read_rule(d: [u8], at: u64, terms: Terms, chained: bool, implied: u64) -
 }
 
 /// Applies `rule` at `i` if it holds there. Answers how far to move on, 0 if it does not.
-priv fn obey(d: [u8], list: u64, rule: Rule, mut run: Vec<u32>, i: u64, depth: u64) -> u64 {
-    let .Some(places) = rule.places(d, run, i) else { return 0 }
+priv fn Pass.obey(p: Pass, d: [u8], rule: Rule, mut run: Vec<Glyph>, mut patience: u64, i: u64) -> u64 {
+    let .Some(places) = p.places(d, rule, run, i) else { return 0 }
+    let end = places[places.len() - 1] + 1
     for k in 0..rule.records.0 {
+        if tired(mut patience) { break }
         let which = u16_at(d, rule.records.1 + k * 4)
-        let lookup = list + u16_at(d, list + 2 + u16_at(d, rule.records.1 + k * 4 + 2) * 2)
-        if which < places.len() && depth < DEEPEST { let _ = substitute(d, list, lookup, mut run, places[which], depth + 1) }
+        if which >= places.len() || p.depth >= DEEPEST || places[which] >= run.len() { continue }
+        let inner = p.numbered(d, u16_at(d, rule.records.1 + k * 4 + 2))
+        inner.depth += 1
+        let before = run.len()
+        let _ = inner.apply(d, mut run, mut patience, places[which])
+        // Glyphs that were joined or split move the ones after them, and joined ones are gone.
+        if run.len() > before {
+            for l in which + 1..places.len() { places[l] += run.len() - before }
+            end += run.len() - before
+        } else if run.len() < before {
+            let gone = before - run.len()
+            let kept: Vec<u64> = places[..which + 1].to_vec()
+            for l in which + 1 + std.num.min(gone, places.len() - which - 1)..places.len() { kept.push(places[l] - gone) }
+            places = move kept
+            end = std.num.max(end.saturating_sub(gone), i + 1)
+        }
     }
-    places[places.len() - 1] + 1 - i
+    std.num.max(end, i + 1) - i
 }
 
-priv fn context(d: [u8], list: u64, at: u64, chained: bool, mut run: Vec<u32>, i: u64, depth: u64) -> u64 {
+priv fn Pass.context(p: Pass, d: [u8], at: u64, chained: bool, mut run: Vec<Glyph>, mut patience: u64, i: u64) -> u64 {
     let format = u16_at(d, at)
-    if format == 3 {
-        return obey(d, list, read_rule(d, at + 2, .Coverages(at), chained, 0), mut run, i, depth)
-    }
-    let g = run[i].to_u64()
+    if format == 3 { return p.obey(d, read_rule(d, at + 2, .Coverages(at), chained, 0), mut run, mut patience, i) }
+    let g = run[i].id
     let .Some(covered) = coverage(d, at + u16_at(d, at + 2), g) else { return 0 }
     let terms: Terms = .Glyphs
     let sets = at + 4
@@ -183,113 +283,324 @@ priv fn context(d: [u8], list: u64, at: u64, chained: bool, mut run: Vec<u32>, i
     if which >= u16_at(d, sets) || u16_at(d, sets + 2 + which * 2) == 0 { return 0 }
     let set = at + u16_at(d, sets + 2 + which * 2)
     for k in 0..u16_at(d, set) {
-        let took = obey(d, list, read_rule(d, set + u16_at(d, set + 2 + k * 2), terms, chained, 1), mut run, i, depth)
+        if tired(mut patience) { break }
+        let took = p.obey(d, read_rule(d, set + u16_at(d, set + 2 + k * 2), terms, chained, 1), mut run, mut patience, i)
         if took > 0 { return took }
     }
     0
 }
 
-/// Replaces the glyphs at `i` by the first of a coverage's ligatures that fits.
-priv fn ligature(d: [u8], at: u64, mut run: Vec<u32>, i: u64) -> u64 {
-    let .Some(k) = coverage(d, at + u16_at(d, at + 2), run[i].to_u64()) else { return 0 }
+/// Turns a glyph into another.
+priv fn Joiner.turn(j: Joiner, d: [u8], g: Glyph, id: u64) -> Glyph {
+    Glyph { id, kind: if j.gdef == 0 { g.kind } else { j.kind_of(d, id) }, ..g }
+}
+
+priv fn Joiner.kind_of(j: Joiner, d: [u8], id: u64) -> u64 { class_of(d, j.gdef + u16_at(d, j.gdef + 4), id) }
+
+/// Replaces the glyphs at `i` by the first of a coverage's ligatures that fits. Marks in between
+/// stay, and remember which part of the ligature they belong to.
+priv fn Pass.ligature(p: Pass, d: [u8], at: u64, mut run: Vec<Glyph>, mut patience: u64, i: u64) -> u64 {
+    let .Some(k) = coverage(d, at + u16_at(d, at + 2), run[i].id) else { return 0 }
     let set = at + u16_at(d, at + 6 + k * 2)
     for l in 0..u16_at(d, set) {
+        if tired(mut patience) { break }
         let lig = set + u16_at(d, set + 2 + l * 2)
+        let places: Vec<u64> = [i]
         let last = i
-        let fits = true
         for c in 1..std.num.max(u16_at(d, lig + 2), 1) {
-            last = after(run, last)
-            if last >= run.len() || run[last].to_u64() != u16_at(d, lig + 2 + c * 2) {
-                fits = false
-                break
+            last = p.after(d, run, last)
+            if last >= run.len() || run[last].takes & p.takes == 0 || run[last].id != u16_at(d, lig + 2 + c * 2) { break }
+            places.push(last)
+        }
+        if places.len() < u16_at(d, lig + 2) { continue }
+        let marks = places.all { at => run[at].kind == 3 }
+        let name = run[i].from + 1
+        let parts: u64 = 0
+        let own = (run[last].joined, run[last].parts)
+        for c in 0..places.len() {
+            let here = run[places[c]]
+            let first = parts
+            parts += here.parts
+            if marks { continue }
+            let to = if c + 1 < places.len() { places[c + 1] } else { run.len() }
+            for m in places[c] + 1..to {
+                // Past the last part, only its own marks.
+                if c + 1 == places.len() && (own.0 == 0 || run[m].joined != own.0) { break }
+                run[m].part = first + std.num.clamp(run[m].part, 1, here.parts)
+                run[m].joined = name
             }
         }
-        if !fits { continue }
-        run[i] = u16_at(d, lig).to_u32()
-        for j in i + 1..last + 1 { run[j] = JOINED }
-        return last + 1 - i
+        run[i] = p.j.turn(d, run[i], u16_at(d, lig))
+        if !marks {
+            run[i].joined = name
+            run[i].part = 0
+            run[i].parts = parts
+        }
+        for c in 1..places.len() { let _ = run.try_remove(places[places.len() - c]) }
+        return last + 2 - places.len() - i
     }
     0
 }
 
-/// Applies one lookup at `i`. Answers how many places it covered, 0 if it does not apply.
-priv fn substitute(d: [u8], list: u64, lookup: u64, mut run: Vec<u32>, i: u64, depth: u64) -> u64 {
-    for s in 0..u16_at(d, lookup + 4) {
-        let (kind, at) = subtable(d, lookup, s, 7)
-        let took: u64 = 0
-        if kind == 1 {
-            let g = run[i].to_u64()
-            if coverage(d, at + u16_at(d, at + 2), g) is .Some(k) {
-                run[i] = (if u16_at(d, at) == 1 { (g + u16_at(d, at + 4)) & 0xffff } else { u16_at(d, at + 6 + k * 2) }).to_u32()
-                took = 1
-            }
-        } else if kind == 4 {
-            took = ligature(d, at, mut run, i)
-        } else if kind == 5 || kind == 6 {
-            took = context(d, list, at, kind == 6, mut run, i, depth)
-        }
+/// Applies the lookup at `i`. Answers how many glyphs it is done with, 0 if it does not apply.
+priv fn Pass.apply(p: Pass, d: [u8], mut run: Vec<Glyph>, mut patience: u64, i: u64) -> u64 {
+    for s in 0..u16_at(d, p.lookup + 4) {
+        if tired(mut patience) { break }
+        let (kind, at) = p.subtable(d, s)
+        let took = if p.moves { p.move_glyphs(d, kind, at, mut run, mut patience, i) } else { p.replace(d, kind, at, mut run, mut patience, i) }
         if took > 0 { return took }
     }
     0
 }
 
-pub fn Shaper.new(d: [u8], gsub: u64, tags: [[u8]], glyphs: u64) -> Shaper {
-    let on = lookups(d, gsub, tags)
-    let starts: Vec<bool> = Vec.filled(glyphs, false)
-    for lookup in on {
-        for s in 0..u16_at(d, lookup + 4) {
-            let (kind, at) = subtable(d, lookup, s, 7)
+priv fn Pass.replace(p: Pass, d: [u8], kind: u64, at: u64, mut run: Vec<Glyph>, mut patience: u64, i: u64) -> u64 {
+    if kind == 4 { return p.ligature(d, at, mut run, mut patience, i) }
+    if kind == 5 || kind == 6 { return p.context(d, at, kind == 6, mut run, mut patience, i) }
+    let g = run[i].id
+    let .Some(k) = coverage(d, at + u16_at(d, at + 2), g) else { return 0 }
+    if kind == 1 {
+        run[i] = p.j.turn(d, run[i], if u16_at(d, at) == 1 { (g + u16_at(d, at + 4)) & 0xffff } else { u16_at(d, at + 6 + k * 2) })
+        return 1
+    }
+    if kind == 2 || kind == 3 {
+        let list = at + u16_at(d, at + 6 + k * 2)
+        // Of alternates, the first.
+        let n = if kind == 3 { std.num.min(u16_at(d, list), 1) } else { u16_at(d, list) }
+        if run.len() + n > LONGEST_RUN { return 0 }
+        if n == 0 {
+            let _ = run.try_remove(i)
+            return 1
+        }
+        let whole = run[i]
+        run[i] = p.j.turn(d, whole, u16_at(d, list + 2))
+        for l in 1..n { run.push(p.j.turn(d, whole, u16_at(d, list + 2 + l * 2))) }
+        let end = run.len()
+        std.slice.rotate(mut run, i + 1, end + 1 - n, end)
+        return n
+    }
+    if kind == 8 {
+        let rule = Rule { terms: .Coverages(at), before: (u16_at(d, at + 4), at + 6), middle: (1, 0), after: (0, 0), implied: 1, records: (0, 0) }
+        let next = rule.before.1 + rule.before.0 * 2
+        rule.after = (u16_at(d, next), next + 2)
+        if p.places(d, rule, run, i).is_none() { return 0 }
+        run[i] = p.j.turn(d, run[i], u16_at(d, next + 4 + rule.after.0 * 2 + k * 2))
+        return 1
+    }
+    0
+}
+
+/// How a value table moves a glyph, and how long that table is.
+priv fn adjust(d: [u8], at: u64, format: u64, g: Glyph) -> (Glyph, u64) {
+    let out = g
+    let n: u64 = 0
+    for bit in 0..8u64 {
+        if format >> bit & 1 == 0 { continue }
+        let v = i16_at(d, at + n)
+        if bit == 0 { out.x += v } else if bit == 1 { out.y += v } else if bit == 2 { out.advance += v }
+        n += 2
+    }
+    (out, n)
+}
+
+/// An anchor as a point in font units.
+priv fn anchor(d: [u8], at: u64) -> (i64, i64) { (i16_at(d, at + 2), i16_at(d, at + 4)) }
+
+priv fn Pass.move_glyphs(p: Pass, d: [u8], kind: u64, at: u64, mut run: Vec<Glyph>, mut patience: u64, i: u64) -> u64 {
+    if kind == 7 || kind == 8 { return p.context(d, at, kind == 8, mut run, mut patience, i) }
+    let format = u16_at(d, at)
+    let .Some(k) = coverage(d, at + u16_at(d, at + 2), run[i].id) else { return 0 }
+    if kind == 1 {
+        let value = u16_at(d, at + 4)
+        let size = value.popcount() * 2
+        run[i] = adjust(d, at + (if format == 1 { 6 } else { 8 + k * size }), value, run[i]).0
+        return 1
+    }
+    if kind == 2 {
+        let j = p.after(d, run, i)
+        if j >= run.len() { return 0 }
+        let (one, two) = (u16_at(d, at + 4), u16_at(d, at + 6))
+        let size = (one.popcount() + two.popcount()) * 2
+        let from: u64 = 0
+        if format == 1 {
+            let set = at + u16_at(d, at + 10 + k * 2)
+            for l in 0..u16_at(d, set) {
+                if tired(mut patience) { break }
+                let here = set + 2 + l * (size + 2)
+                if u16_at(d, here) == run[j].id { from = here + 2; break }
+            }
+            if from == 0 { return 0 }
+        } else {
+            let a = class_of(d, at + u16_at(d, at + 8), run[i].id)
+            let b = class_of(d, at + u16_at(d, at + 10), run[j].id)
+            if a >= u16_at(d, at + 12) || b >= u16_at(d, at + 14) { return 0 }
+            from = at + 16 + (a * u16_at(d, at + 14) + b) * size
+        }
+        let (first, used) = adjust(d, from, one, run[i])
+        run[i] = first
+        run[j] = adjust(d, from + used, two, run[j]).0
+        return if two != 0 { j + 1 - i } else { j - i }
+    }
+    if kind == 3 { return p.connect(d, at, k, mut run, i) }
+    if kind >= 4 && kind <= 6 { return p.hang_mark(d, kind, at, k, mut run, i) }
+    0
+}
+
+/// Moves two letters so that where one stroke leaves the first, the next enters the second.
+priv fn Pass.connect(p: Pass, d: [u8], at: u64, k: u64, mut run: Vec<Glyph>, i: u64) -> u64 {
+    let entry = u16_at(d, at + 6 + k * 4)
+    let .Some(j) = p.before(d, run, i) else { return 0 }
+    let .Some(l) = coverage(d, at + u16_at(d, at + 2), run[j].id) else { return 0 }
+    let exit = u16_at(d, at + 6 + l * 4 + 2)
+    if entry == 0 || exit == 0 { return 0 }
+    let out = anchor(d, at + exit)
+    let into = anchor(d, at + entry)
+    if p.backwards {
+        let over = out.0 + run[j].x
+        run[j].advance -= over
+        run[j].x -= over
+        run[i].advance = into.0 + run[i].x
+    } else {
+        run[j].advance = out.0 + run[j].x
+        let over = into.0 + run[i].x
+        run[i].advance -= over
+        run[i].x -= over
+    }
+    // The flag says which of the two stays on the line.
+    if u16_at(d, p.lookup + 2) & 1 != 0 {
+        run[j].rests = .Some(i)
+        run[j].y = into.1 - out.1
+    } else {
+        run[i].rests = .Some(j)
+        run[i].y = out.1 - into.1
+    }
+    1
+}
+
+/// Hangs the mark at `i` on the letter, the part of a ligature or the mark before it.
+priv fn Pass.hang_mark(p: Pass, d: [u8], kind: u64, at: u64, k: u64, mut run: Vec<Glyph>, i: u64) -> u64 {
+    let mark = run[i]
+    let b = i
+    if kind == 6 {
+        // Among marks, the lookup only looks past those it is not about.
+        b = p.before(d, run, i) ?? return 0
+        let under = run[b]
+        if under.kind != 3 { return 0 }
+        if !(mark.joined == under.joined && (mark.joined == 0 || mark.part == under.part) || mark.joined > 0 && mark.part == 0 || under.joined > 0 && under.part == 0) { return 0 }
+    } else {
+        loop {
+            if b == 0 { return 0 }
+            b -= 1
+            if run[b].kind != 3 { break }
+        }
+    }
+    let .Some(l) = coverage(d, at + u16_at(d, at + 4), run[b].id) else { return 0 }
+    let classes = u16_at(d, at + 6)
+    let marks = at + u16_at(d, at + 8)
+    let bases = at + u16_at(d, at + 10)
+    let class = u16_at(d, marks + 2 + k * 4)
+    let row = bases + 2 + l * classes * 2
+    if kind == 5 {
+        bases += u16_at(d, bases + 2 + l * 2)
+        let parts = u16_at(d, bases)
+        if parts == 0 { return 0 }
+        let part = if mark.joined != 0 && mark.joined == run[b].joined && mark.part > 0 { std.num.min(mark.part, parts) - 1 } else { parts - 1 }
+        row = bases + 2 + part * classes * 2
+    }
+    let spot = u16_at(d, row + class * 2)
+    if class >= classes || spot == 0 { return 0 }
+    let to = anchor(d, bases + spot)
+    let hook = anchor(d, marks + u16_at(d, marks + 4 + k * 4))
+    run[i].on = .Some(b)
+    run[i].x = to.0 - hook.0
+    run[i].y = to.1 - hook.1
+    1
+}
+
+/// Applies the lookup wherever it applies.
+priv fn Pass.sweep(p: Pass, d: [u8], mut run: Vec<Glyph>, mut patience: u64) {
+    if !p.moves && p.subtable(d, 0).0 == 8 {
+        for k in 1..=run.len() {
+            let i = run.len() - k
+            if run[i].takes & p.takes != 0 && !p.ignores(d, run[i]) { let _ = p.apply(d, mut run, mut patience, i) }
+        }
+        return
+    }
+    let i: u64 = 0
+    while i < run.len() && patience > 0 {
+        if run[i].takes & p.takes == 0 || p.ignores(d, run[i]) {
+            i += 1
+            continue
+        }
+        i += std.num.max(p.apply(d, mut run, mut patience, i), 1)
+    }
+}
+
+/// Glyphs for characters, one each. `marks` are the characters that sit on the one before.
+pub fn Joiner.start(j: Joiner, d: [u8], ids: [u64], marks: [bool]) -> Vec<Glyph> {
+    [Glyph { id: ids[i], from: i, kind: if j.gdef != 0 { j.kind_of(d, ids[i]) } else if marks[i] { 3 } else { 1 } } for i in 0..ids.len()]
+}
+
+/// Whether these features can do something at a glyph, so that most text is never looked at twice.
+pub fn Joiner.starts_at(j: Joiner, d: [u8], scripts: [[u8; 4]], features: [([u8; 4], u32)], id: u64) -> bool {
+    let patience = TRIES
+    for (n, takes) in lookups(d, j.gsub, scripts, features) {
+        let p = Pass { j, moves: false, lookup: 0, takes, backwards: false, depth: 0 }.numbered(d, n)
+        for i in 0..u16_at(d, p.lookup + 4) {
+            if tired(mut patience) { return false }
+            let (kind, at) = p.subtable(d, i)
             let from = at + 2
-            if (kind == 5 || kind == 6) && u16_at(d, at) == 3 {
-                from = if kind == 5 { at + 6 } else { at + 6 + u16_at(d, at + 2) * 2 }
-            }
-            let cov = at + u16_at(d, from)
-            let ranges = u16_at(d, cov) == 2
-            for i in 0..u16_at(d, cov + 2) {
-                let here = cov + 4 + i * (if ranges { 6 } else { 2 })
-                let first = u16_at(d, here)
-                let last = if ranges { u16_at(d, here + 2) } else { first }
-                for g in first..=last { if g < glyphs { starts[g] = true } }
-            }
+            if (kind == 5 || kind == 6) && u16_at(d, at) == 3 { from = at + 6 + (if kind == 6 { u16_at(d, at + 2) * 2 } else { 0 }) }
+            if coverage(d, at + u16_at(d, from), id).is_some() { return true }
         }
     }
-    Shaper { list: if gsub == 0 { 0 } else { gsub + u16_at(d, gsub + 8) }, on: move on, starts: move starts }
+    false
 }
 
-pub fn Shaper.starts_at(s: Shaper, glyph: u64) -> bool { glyph < s.starts.len() && s.starts[glyph] }
-
-/// Joins what the font joins. `run` keeps its length: places joined into one before them become
-/// `JOINED`, so every other glyph keeps its cell.
-pub fn Shaper.shape(s: Shaper, d: [u8], mut run: Vec<u32>) {
-    for lookup in s.on {
-        let i: u64 = 0
-        while i < run.len() {
-            if run[i] == JOINED {
-                i += 1
-                continue
-            }
-            i += std.num.max(substitute(d, s.list, lookup, mut run, i, 0), 1)
-        }
+/// Replaces glyphs by what these features make of them. Each feature is for the glyphs that take
+/// one of its bits.
+pub fn Joiner.join(j: Joiner, d: [u8], scripts: [[u8; 4]], features: [([u8; 4], u32)], mut run: Vec<Glyph>) {
+    let patience = run.len() * TRIES
+    for (n, takes) in lookups(d, j.gsub, scripts, features) {
+        Pass { j, moves: false, lookup: 0, takes, backwards: false, depth: 0 }.numbered(d, n).sweep(d, mut run, mut patience)
     }
 }
 
-/// How far to move `mark` so that it sits on `base`, in font units.
-pub fn mark_offset(d: [u8], gpos: u64, base: u64, mark: u64) -> Option<(f32, f32)> {
-    for lookup in lookups(d, gpos, [b"mark"]) {
-        for s in 0..u16_at(d, lookup + 4) {
-            let (kind, at) = subtable(d, lookup, s, 9)
-            if kind != 4 { continue }
-            let .Some(m) = coverage(d, at + u16_at(d, at + 2), mark) else { continue }
-            let .Some(b) = coverage(d, at + u16_at(d, at + 4), base) else { continue }
-            let marks = at + u16_at(d, at + 8)
-            let bases = at + u16_at(d, at + 10)
-            let class = u16_at(d, marks + 2 + m * 4)
-            let hook = marks + u16_at(d, marks + 4 + m * 4)
-            let spot = u16_at(d, bases + 2 + (b * u16_at(d, at + 6) + class) * 2)
-            if spot == 0 { continue }
-            let to = bases + spot
-            return .Some(((i16_at(d, to + 2) - i16_at(d, hook + 2)).to_f32(), (i16_at(d, to + 4) - i16_at(d, hook + 4)).to_f32()))
-        }
+/// A run laid out: each glyph with where it is drawn, in font units from the left, and how long
+/// all of it is. `backwards` is for scripts that run from right to left.
+pub struct Laid { pub glyphs: Vec<(u64, f32, f32)>, pub width: f32 }
+
+/// Puts the glyphs where they go. Their `advance` is how wide the font makes them.
+pub fn Joiner.lay(j: Joiner, d: [u8], scripts: [[u8; 4]], features: [([u8; 4], u32)], backwards: bool, move run: Vec<Glyph>) -> Laid {
+    let patience = run.len() * TRIES
+    for (n, takes) in lookups(d, j.gpos, scripts, features) {
+        Pass { j, moves: true, lookup: 0, takes, backwards, depth: 0 }.numbered(d, n).sweep(d, mut run, mut patience)
     }
-    .None
+    let starts: Vec<i64> = []
+    let pen: i64 = 0
+    for g in run {
+        if backwards { pen -= g.advance }
+        starts.push(pen)
+        if !backwards { pen += g.advance }
+    }
+    let shift = if backwards { 0 - pen } else { 0 }
+    let glyphs: Vec<(u64, f32, f32)> = []
+    for i in 0..run.len() {
+        let (x, y) = (run[i].x, run[i].y)
+        let at = i
+        let chain: u64 = 0
+        while run[at].on is .Some(b) && chain < run.len() {
+            at = b
+            x += run[at].x
+            y += run[at].y
+            chain += 1
+        }
+        x += starts[at] + shift
+        while run[at].rests is .Some(b) && chain < run.len() {
+            at = b
+            y += run[at].y
+            chain += 1
+        }
+        glyphs.push((run[i].id, x.to_f32(), y.to_f32()))
+    }
+    Laid { glyphs, width: pen.abs().to_f32() }
 }

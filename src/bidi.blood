@@ -1,0 +1,110 @@
+/// Text that runs from right to left. Programs print it in the order it is read, and a terminal
+/// puts it in the cells in that order, so it has to be turned around to be drawn. A line itself
+/// always runs from left to right, as terminals have it.
+namespace reelterm
+
+/// How a cell runs: left to right, right to left, or a number inside text that does.
+priv const FORWARDS: u8 = 0
+priv const BACKWARDS: u8 = 1
+priv const NUMBER: u8 = 2
+priv const UNDECIDED: u8 = 3
+
+/// The characters that open or close something, each next to its mirror image.
+priv const MIRRORED: str = "()<>[]{}«»‹›≤≥⟨⟩"
+
+/// `cp` as it looks from the other side.
+pub fn mirror(cp: u32) -> u32 {
+    let last: u32 = 0
+    let i: u64 = 0
+    let wanted: Option<u64> = .None
+    for c in MIRRORED.chars() {
+        let here: u32 = c
+        if wanted is .Some(at) && at == i { return here }
+        if here == cp {
+            if i % 2 == 1 { return last }
+            wanted = .Some(i + 1)
+        }
+        last = here
+        i += 1
+    }
+    cp
+}
+
+/// How each cell of a line runs, by the character in it: 0 for forwards, odd for backwards. This is
+/// the Unicode bidirectional algorithm without its invisible controls. Lines of a table, and gaps
+/// between columns, keep what is on either side apart.
+pub fn runs_of(line: [u32]) -> Vec<u8> {
+    let classes: Vec<u8> = [ui.tokens.bidi_class(cp) for cp in line]
+    let n = line.len()
+    let out: Vec<u8> = Vec.filled(n, UNDECIDED)
+    let strong = FORWARDS
+    for i in 0..n {
+        let class = classes[i]
+        let gap = line[i] == 0x20 && (i > 0 && line[i - 1] == 0x20 || i + 1 < n && line[i + 1] == 0x20)
+        if class == ui.tokens.BIDI_L || gap || line[i] == '|' || line[i] >= 0x2500 && line[i] < 0x25a0 {
+            strong = FORWARDS
+            out[i] = FORWARDS
+        } else if class == ui.tokens.BIDI_R || class == ui.tokens.BIDI_AL {
+            strong = BACKWARDS
+            out[i] = BACKWARDS
+        } else if class == ui.tokens.BIDI_EN || class == ui.tokens.BIDI_AN {
+            out[i] = if strong == FORWARDS && class == ui.tokens.BIDI_EN { FORWARDS } else { NUMBER }
+        } else if class == ui.tokens.BIDI_NSM && i > 0 { out[i] = out[i - 1] }
+    }
+    // A point or a sign belongs to the number it is in.
+    for i in 0..n {
+        if out[i] != UNDECIDED { continue }
+        let class = classes[i]
+        let before = i > 0 && out[i - 1] == NUMBER
+        let after = i + 1 < n && out[i + 1] == NUMBER
+        if (class == ui.tokens.BIDI_CS || class == ui.tokens.BIDI_ES) && before && after || class == ui.tokens.BIDI_ET && (before || after) { out[i] = NUMBER }
+    }
+    // Brackets run like what they hold, but only turn around when the text before them does.
+    let open: Vec<u64> = []
+    for i in 0..n {
+        let other = mirror(line[i])
+        if out[i] != UNDECIDED || other == line[i] { continue }
+        if other > line[i] { open.push(i); continue }
+        while (try open.pop()).ok() is .Some(from) {
+            if line[from] != other { continue }
+            let inside = out[from..i]
+            if !inside.any({ run => run != UNDECIDED }) { break }
+            let turned = !inside.any({ run => run == FORWARDS }) && settled_before(out, from) != FORWARDS
+            out[from] = if turned { BACKWARDS } else { FORWARDS }
+            out[i] = out[from]
+            break
+        }
+    }
+    // What is left goes along with its neighbors if they agree.
+    let i: u64 = 0
+    while i < n {
+        if out[i] != UNDECIDED { i += 1; continue }
+        let to = i
+        while to < n && out[to] == UNDECIDED { to += 1 }
+        let run = if i > 0 && to < n && out[i - 1] != FORWARDS && out[to] != FORWARDS { BACKWARDS } else { FORWARDS }
+        for k in i..to { out[k] = run }
+        i = to
+    }
+    out
+}
+
+priv fn settled_before(runs: [u8], at: u64) -> u8 {
+    for i in 0..at { if runs[at - 1 - i] != UNDECIDED { return runs[at - 1 - i] } }
+    FORWARDS
+}
+
+/// Which cell goes in each place of the line, from the left.
+pub fn drawing_order(runs: [u8]) -> Vec<u64> {
+    let order: Vec<u64> = [i for i in 0..runs.len()]
+    for level in [NUMBER, BACKWARDS] {
+        let i: u64 = 0
+        while i < runs.len() {
+            let to = i
+            while to < runs.len() && runs[to] >= level { to += 1 }
+            // Numbers are turned twice, which leaves them as they were but moves them along.
+            for k in 0..(to - i) / 2 { order.swap(i + k, to - 1 - k) }
+            i = to + 1
+        }
+    }
+    order
+}
