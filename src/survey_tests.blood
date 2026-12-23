@@ -7,3 +7,9 @@ test "typing makes a sound, and the prompt and the program do not" {
     let keys = [tap.key for tap in Survey.of(Reel { cols: 20, rows: 5, events: move events }).taps]
     assert keys == [.Letter, .Letter, .Enter]
 }
+
+test "a status line that changes keeps the cursor in view" {
+    let events: Vec<Event> = [Event { at: 0, what: .Output("one\r\ntwo") }, Event { at: SECOND, what: .Output("\x1b7\x1b[10;1H2 matches\x1b8") }]
+    let beats = Survey.of(Reel { cols: 20, rows: 10, events: move events }).beats
+    assert beats[1].area == Area { left: 0, top: 1, right: 9, bottom: 10 }
+}
