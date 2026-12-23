@@ -58,7 +58,7 @@ area = [0, 0, 40, 12]     # left, top, right, bottom, in columns and rows
 at = "fixed"
 ```
 
-The camera frames the area as closely as `zoom` allows and eases between shots. A shot can have its own `zoom`, up to the film's.
+The camera eases between shots. It gets as close as `zoom` allows, but always shows the whole area. A shot can have its own `zoom`, up to the film's.
 
 ## Themes
 

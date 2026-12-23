@@ -370,7 +370,7 @@ priv fn do_info(file: str, s: Settings, json: bool) needs { std.sys.Fs, std.sys.
         columns
         rows
         recorded_seconds: json_seconds(recorded)
-        filmed_seconds: json_seconds(reel.duration())
+        filmed_seconds: json_seconds(reel.duration() + TAIL)
         secrets: veil.found()
         markers: []
     }
@@ -381,7 +381,7 @@ priv fn do_info(file: str, s: Settings, json: bool) needs { std.sys.Fs, std.sys.
     if !d.title.is_empty() { print("title     ${d.title}") }
     print("size      ${d.columns}x${d.rows}")
     print("recorded  ${seconds(recorded)} s")
-    print("filmed    ${seconds(reel.duration())} s")
+    print("filmed    ${seconds(reel.duration() + TAIL)} s")
     print("secrets   ${d.secrets}")
     for m in d.markers { print("marker    ${m.label}, ${seconds(seconds_to_ns(m.at))} s into the film") }
 }
