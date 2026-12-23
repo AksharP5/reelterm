@@ -34,6 +34,8 @@ A film that hides something says so: `reel.mp4: 12.4 s at 1920x1080, made in 1.9
 
 Rules read text. They can't see into an image that a program shows in the terminal, so check those yourself.
 
+Some programs send the terminal only the name of an image. The recording then takes a copy of the image, because it's often deleted right after. It copies nothing but PNG files, and files or shared memory that were made for the terminal to read.
+
 ## Sharing a recording
 
 Films are redacted. Recordings aren't: the `.cast` file still holds everything. To share one, make a copy first:

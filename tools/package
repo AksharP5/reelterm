@@ -30,11 +30,14 @@ elif [ -z "$exe" ]; then
   # Every trap names the function it is in, relative to itself, and Intel Macs can only do that
   # within one object file: https://github.com/anomalyco/blood/issues/179. So each file gets its own
   # copy of the names it uses.
+  #
+  # Blood also asks what a file is with calls that, on Intel Macs only, answer in an older form
+  # unless they are asked for by a longer name.
   grep -h '^@\.fn_.* = hidden' "$ir"/*.ll > "$ir/names"
   for f in "$ir"/*.ll; do
     awk 'FNR == NR { names[$1] = substr($0, index($0, "constant")); next }
       / = external hidden constant i8$/ && $1 in names { print $1 " = private unnamed_addr " names[$1]; next }
-      { print }' "$ir/names" "$f" > "$ir/named"
+      { print }' "$ir/names" "$f" | sed -E 's/@(stat|fstat|lstat|fstatat)\(/@"\1$INODE64"(/' > "$ir/named"
     mv "$ir/named" "$f"
   done
   sh "$ir/bootstrap.sh"

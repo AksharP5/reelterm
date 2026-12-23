@@ -296,13 +296,14 @@ priv fn Stage.dress_cell(mut s: Stage, t: vt.Terminal, row: u64, col: u64, maske
     let italic = style.has_attr(ui.tokens.ATTR_ITALIC)
     let cells: u64 = if p.wide { 2 } else { 1 }
     match cell.content() {
+        // These only mark where a picture goes.
+        .Scalar(vt.KITTY_PLACEHOLDER) => {}
         .Scalar(c) => {
             p.glyph = s.atlas.slot(s.look.face, c, bold, italic, cells)
             if !p.wide { s.line[col] = c | (if bold { BOLD } else { 0 }) | (if italic { ITALIC } else { 0 }) }
         }
         .Grapheme(_) => {
             let text = t.grapheme_at(row, col)
-            // This one only marks where a picture goes.
             if !text.starts_with(PLACEHOLDER) { p.glyph = s.atlas.cluster(s.look.face, text, bold, italic, cells) }
         }
         _ => {}

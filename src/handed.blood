@@ -1,0 +1,120 @@
+/// Pictures a program hands to the terminal by name, as a file or as shared memory, with the Kitty
+/// graphics protocol. The terminal often deletes them once read, so a recording takes a copy.
+namespace reelterm
+
+@target(os: "macos")
+pub extern service SharedMemory {
+    fn open(@ptr name: [u8], flags: i32) -> i32 = "shm_open";
+    fn map(hint: u64, len: u64, access: i32, flags: i32, fd: i32, from: i64) -> u64 = "mmap";
+    fn copy(@ptr mut into: [u8], from: u64, len: u64) -> u64 = "memcpy";
+    fn unmap(at: u64, len: u64) -> i32 = "munmap";
+}
+
+/// Larger ones than this are left out.
+priv const MOST_BYTES: u64 = 64 << 20
+/// Longer commands than this carry the picture themselves.
+priv const LONGEST_COMMAND: u64 = 8192
+priv const COMMAND: str = "\x1b_G"
+/// The most of a picture that a terminal takes at a time.
+priv const KITTY_PIECE: u64 = 4096
+/// Programs put this in the name of a file that a terminal may read and delete.
+priv const TEMPORARY: str = "tty-graphics-protocol"
+
+/// The value of `key` in the control part of a command.
+priv fn value_of(control: str, key: str) -> str {
+    for part in control.split(",") { if part.starts_with(key) && part.byte(1) == '=' { return part[2..].clone() } }
+    ""
+}
+
+/// Everything in the shared memory called `name`. A Mac refuses to read it like a file, and `std`
+/// only maps files.
+priv fn read_shared(name: str) -> Vec<u8> needs { SharedMemory, std.sys.Fs } fails { std.sys.IoError } {
+    if !(std.os.target() is .MacOs) { return [] }
+    let raw = SharedMemory.open("$name\0", 0)
+    if raw < 0 { return [] }
+    let fd = std.os.from_raw(raw)
+    defer { let _ = try std.sys.Fs.close(move fd) }
+    let len = std.num.min(std.sys.Fs.stat_fd(fd)?.len, MOST_BYTES)
+    // To read, and shared.
+    let at = SharedMemory.map(0, len, 1, 1, raw, 0)
+    if len == 0 || at == ~0u64 { return [] }
+    let out: Vec<u8> = Vec.zeroed_u8(len)
+    let _ = SharedMemory.copy(mut out, at, len)
+    let _ = SharedMemory.unmap(at, len)
+    out
+}
+
+/// What the command names, or nothing if it is not a picture. Printing a file can run commands like
+/// this, and must not be able to slip something private into a recording: a file is only read if it
+/// is a PNG, or if its name says that it was made for a terminal.
+priv fn read_handed(control: str, payload: str) -> Vec<u8> needs { SharedMemory, std.sys.Fs } fails { std.Malformed, std.sys.IoError } {
+    let name = std.text.from_utf8_lossy(std.enc.base64_decode_vec(payload, .Standard)?)
+    let shared = value_of(control, "t") == "s"
+    let png = value_of(control, "f") == "100"
+    let bytes: Vec<u8> = []
+    if shared && std.os.target() is .MacOs { bytes = read_shared(name)? } else {
+        let file = if name.starts_with("/") { name[1..].clone() } else { name.clone() }
+        if shared && file.contains("/") { return [] }
+        let path = if shared { "/dev/shm/$file" } else { name }
+        let made_for_us = shared || path.contains(TEMPORARY) && !path.contains("..")
+        if !png && !made_for_us { return [] }
+        let stat = std.sys.Fs.stat(path)?
+        if !(stat.kind is .File) || stat.len > MOST_BYTES { return [] }
+        bytes = std.sys.Fs.read(path)?
+    }
+    // Shared memory can be longer than the picture in it.
+    let from = std.num.min(std.num.parse_u64(value_of(control, "O")) ?? 0, bytes.len())
+    let size = std.num.parse_u64(value_of(control, "S")) ?? 0
+    let to = if size > 0 { std.num.min(from + size, bytes.len()) } else { bytes.len() }
+    let part = bytes[from..to].to_vec()
+    if png && !part.view_of().starts_with(b"\x89PNG") { return [] }
+    part
+}
+
+/// The command that carries the picture this one names, or nothing if it names none.
+priv fn carry_over(control: str, payload: str) -> Option<str> needs { SharedMemory, std.sys.Fs } {
+    let medium = value_of(control, "t")
+    if medium != "f" && medium != "t" && medium != "s" || value_of(control, "a") == "q" { return .None }
+    let data = try { read_handed(control, payload)? } catch { std.Malformed { .. } | std.sys.IoError { .. } => return .None }
+    if data.is_empty() { return .None }
+    let kept: Vec<str> = []
+    for part in control.split(",") {
+        if !["t=", "S=", "O=", "m="].any({ key => part.starts_with(key) }) { kept.push(part.clone()) }
+    }
+    if value_of(control, "f") != "100" && value_of(control, "o").is_empty() {
+        kept.push("o=z")
+        data = std.compress.deflate.deflate_zlib_level(data, 1)
+    }
+    .Some(kitty_command(std.text.join(kept, ","), data, KITTY_PIECE))
+}
+
+/// `bytes` with every picture a program named put in its place, and how much of it to keep back
+/// because the command there has not ended yet.
+pub fn take_handed(bytes: [u8]) -> (std.bytes.Bytes, u64) needs { SharedMemory, std.sys.Fs } {
+    let out = std.bytes.Bytes.new()
+    let done: u64 = 0
+    let from: u64 = 0
+    while escape_in(bytes, from) is .Some(at) {
+        from = at + 1
+        let rest = bytes[at..]
+        if !rest.starts_with(COMMAND[..std.num.min(rest.len(), 3)]) { continue }
+        let end = std.bytes.find(rest, std.num.min(rest.len(), 3), rest.len(), "\x1b\\")
+        if end == rest.len() {
+            if end > LONGEST_COMMAND { continue }
+            out.push_bytes(bytes[done..at])
+            return (out, end)
+        }
+        from = at + end + 2
+        if end > LONGEST_COMMAND { continue }
+        let text = std.text.from_utf8_lossy(rest[3..end])
+        let split = text.find(";") ?? continue
+        let control = text[..split].clone()
+        if carry_over(control, text[split + 1..]) is .Some(command) {
+            out.push_bytes(bytes[done..at])
+            out.push_str(command)
+            done = from
+        }
+    }
+    out.push_bytes(bytes[done..])
+    (out, 0)
+}

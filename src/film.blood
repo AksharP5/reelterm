@@ -27,6 +27,7 @@ pub struct Film {
     priv reel: Reel
     priv next: u64
     priv term: vt.Terminal
+    priv playing: Vec<Playing>
     priv veil: Veil
     priv zoom: f32
     priv cues: Vec<Cue>
@@ -74,6 +75,7 @@ pub fn Film.new(move reel: Reel, move look: Look, move cues: Vec<Cue>, shape: Sh
         frames: ((reel.duration() + TAIL) * shape.fps + SECOND - 1) / SECOND
         next: 0
         term: reel.terminal()
+        playing: []
         reel: move reel
         veil: move veil
         zoom
@@ -122,6 +124,7 @@ pub fn Film.pass(mut f: Film, index: u64) needs { std.tasks.Tasks } { let _ = f.
 priv fn Film.step(mut f: Film, index: u64, draw: bool) -> bool needs { std.tasks.Tasks } {
     let now = index * SECOND / f.shape.fps
     f.play_to(now)
+    animate(mut f.term, mut f.playing, now)
     let shot = f.prints[0].shot
     while shot + 1 < f.shots.len() && f.shots[shot + 1].at <= now { shot += 1 }
     if !f.cues.is_empty() && f.cues[0].at <= now {

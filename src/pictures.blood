@@ -30,10 +30,46 @@ pub const PLACEHOLDER: str = "\u{10EEEE}"
 /// Larger pictures than this are left out.
 priv const MOST_PIXELS: u64 = 64_000_000
 
-priv fn find_image(t: vt.Terminal, id: u32) -> Option<view vt.KittyImage> {
+pub fn find_image(t: vt.Terminal, id: u32) -> Option<view vt.KittyImage> {
     let images = t.sink.kitty.images.view_of()
     for i in 0..images.len() { if images[i].id == id { return .Some(images[i]) } }
     .None
+}
+
+/// The pixels an image shows now, and a number that only they have. Animations have several.
+priv fn shown_frame(k: vt.KittyImage) -> (view vt.KittyImageData, u64) {
+    let n = k.current_frame.to_u64()
+    if n < 2 || n - 2 >= k.frames.len() { return (k.root, k.root_gen) }
+    (k.frames[n - 2].data, k.frames[n - 2].data_gen)
+}
+
+/// An animation that is playing: its image, and when its next frame is due.
+@derive(Copy)
+pub struct Playing { image: u32, due: u64 }
+
+/// How long the frame an image shows stays up.
+priv fn frame_time(k: vt.KittyImage) -> u64 {
+    let n = k.current_frame.to_u64()
+    let ms = if n < 2 || n - 2 >= k.frames.len() { k.root_gap_ms } else { k.frames[n - 2].gap_ms }
+    std.num.max(ms, 1).to_u64() * MILLI
+}
+
+/// Moves the animations in `t` on to `now`.
+pub fn animate(mut t: vt.Terminal, mut playing: Vec<Playing>, now: u64) {
+    let was = std.mem.replace(mut playing, [])
+    for i in 0..t.sink.kitty.images.len() {
+        let k: view vt.KittyImage = t.sink.kitty.images[i]
+        if k.frames.is_empty() || k.anim_state is .Stopped { continue }
+        let id = k.id
+        let due = now + frame_time(k)
+        for p in was { if p.image == id { due = p.due } }
+        while due <= now {
+            // One that is still arriving waits at its last frame.
+            if t.sink.kitty.advance_frame_at(i) is .None { due = now + 1; break }
+            due += frame_time(t.sink.kitty.images[i])
+        }
+        playing.push(Playing { image: id, due })
+    }
 }
 
 /// Every picture on screen, the lowest first.
@@ -52,7 +88,7 @@ pub fn placed(t: vt.Terminal) -> Vec<Placed> {
         if p.src_w == 0 || p.src_h == 0 { continue }
         let shape = p.src_w.to_f32() / p.src_h.to_f32()
         let here = Placed {
-            image: p.image_id, version: image.root_gen, part: [p.src_x, p.src_y, p.src_w, p.src_h]
+            image: p.image_id, version: shown_frame(image).1, part: [p.src_x, p.src_y, p.src_w, p.src_h]
             x: 0.0, y: 0.0, w: 0.0, h: 0.0, aspect: shape
             area: Area { left: 0, top: 0, right: 0, bottom: 0 }, z: p.z_index
         }
@@ -138,7 +174,7 @@ priv fn cut_out(bytes: [u8], across: u64, each: u64, part: [u32; 4]) -> Vec<u8> 
 priv fn pixels_of(t: vt.Terminal, spot: Placed) -> Vec<u8> {
     let shown = find_image(t, spot.image) ?? return []
     let across = shown.width.to_u64()
-    match shown.root {
+    match shown_frame(shown).0 {
         .Rgb(bytes) => cut_out(bytes, across, 3, spot.part)
         .Rgba(bytes) => cut_out(bytes, across, 4, spot.part)
         .Png { bytes, .. } => {

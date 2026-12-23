@@ -46,14 +46,7 @@ priv fn row_bytes(t: vt.Terminal, row: u64, masks: [bool]) -> str {
         }
         let wide = cell.width() is .Wide
         if !masks.is_empty() && masks[row * t.cols() + col] { out.push(if wide { "██" } else { "█" }) } else {
-            match cell.content() {
-                .Scalar(c) => std.text.push_scalar(mut out, c)
-                .Grapheme(_) => {
-                    let text = t.grapheme_at(row, col)
-                    out.push(if text.starts_with(PLACEHOLDER) { " " } else { text })
-                }
-                _ => out.push(" ")
-            }
+            push_cell(mut out, t, row, col)
         }
         if !out.ends_with(" ") || !(style.bg() is .Default) || flip || style.has_attr(ui.tokens.ATTR_REVERSE) || !(style.underline() is .None) { kept = out.len() }
     }

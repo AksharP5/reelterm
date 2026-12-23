@@ -133,7 +133,7 @@ pub fn Reel.drop_goodbye(mut r: Reel) {
 /// Feeds a terminal one event.
 pub fn What.play(w: What, mut t: vt.Terminal) {
     match w {
-        .Output(text) => t.feed_str(text)
+        .Output(text) => feed_text(mut t, text)
         .Resize { cols, rows } => {
             let px = t.pixel_size ?? window_pixels(t.cols(), t.rows(), CELL)
             let cell = (px.width.to_u64() / t.cols(), px.height.to_u64() / t.rows())
@@ -227,6 +227,7 @@ pub fn Reel.parse(text: str) -> Reel fails { Fault } {
         clock = if version == 3 { std.num.min(clock + t, LONGEST * SECOND) } else { std.num.max(clock, t) }
         if move what is .Some(w) { reel.events.push(Event { at: clock, what: move w }) }
     }
+    reel.gather()
     reel
 }
 
