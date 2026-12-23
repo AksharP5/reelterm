@@ -14,36 +14,57 @@ def resize(fd, rows, cols):
     fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
 
 
+# The same prompt everywhere, whatever the machine's own bash setup says.
+with open("shell", "w") as f:
+    f.write("#!/bin/sh\nPS1='$ ' exec /bin/bash --norc\n")
+os.chmod("shell", 0o755)
+
+
 class Terminal:
-    """A terminal with a program in it."""
+    """A terminal with a program in it. A process outside the program leads the session, because
+    macOS takes the terminal away once the leader exits, and what it looks like then is the point."""
 
     def __init__(self, *argv, rows=24, cols=80, env={}):
-        self.master, self.slave = pty.openpty()
-        resize(self.slave, rows, cols)
-        self.before = termios.tcgetattr(self.slave)
+        self.master, slave = pty.openpty()
+        resize(slave, rows, cols)
+        told, tell = os.pipe()
         self.seen = b""
-        self.pid = os.fork()
-        if self.pid == 0:
+        self.leader = os.fork()
+        if self.leader == 0:
             os.setsid()
-            fcntl.ioctl(self.slave, termios.TIOCSCTTY, 0)
-            for fd in range(3):
-                os.dup2(self.slave, fd)
-            os.closerange(3, 64)
-            os.environ.update({"SHELL": "/bin/bash", "PS1": "$ ", **env})
-            os.execvp(argv[0], argv)
+            fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
+            before = termios.tcgetattr(slave)
+            program = os.fork()
+            if program == 0:
+                for fd in range(3):
+                    os.dup2(slave, fd)
+                os.closerange(3, 64)
+                os.environ.update({"SHELL": os.path.abspath("shell"), **env})
+                os.execvp(argv[0], argv)
+            os.write(tell, struct.pack("i", program))
+            code = os.waitstatus_to_exitcode(os.waitpid(program, 0)[1])
+            os._exit(99 if termios.tcgetattr(slave) != before else 128 - code if code < 0 else code)
+        os.close(slave)
+        self.pid = struct.unpack("i", os.read(told, 4))[0]
+
+    def read(self):
+        try:
+            self.seen += os.read(self.master, 65536)
+        except OSError:
+            pass  # The program has gone, and its terminal with it.
 
     def wait_for(self, text, timeout=10):
         start, end = len(self.seen), time.time() + timeout
         while text.encode() not in self.seen[start:]:
             assert time.time() < end, f"never saw {text!r} in {self.seen[-300:]!r}"
             if select.select([self.master], [], [], 0.05)[0]:
-                self.seen += os.read(self.master, 65536)
+                self.read()
 
     def send(self, text):
         data = text.encode()
         while data:
             if select.select([self.master], [self.master], [], 1)[0]:
-                self.seen += os.read(self.master, 65536)
+                self.read()
             if select.select([], [self.master], [], 0)[1]:
                 data = data[os.write(self.master, data[:512]):]
 
@@ -52,10 +73,11 @@ class Terminal:
         end = time.time() + timeout
         while time.time() < end:
             if select.select([self.master], [], [], 0.05)[0]:
-                self.seen += os.read(self.master, 65536)
-            pid, status = os.waitpid(self.pid, os.WNOHANG)
+                self.read()
+            pid, status = os.waitpid(self.leader, os.WNOHANG)
             if pid:
-                assert termios.tcgetattr(self.slave) == self.before, "terminal settings changed"
+                status = os.waitstatus_to_exitcode(status)
+                assert status != 99, "terminal settings changed"
                 return status
         raise AssertionError("still running")
 
@@ -114,7 +136,7 @@ def test_large_paste():
 
 def test_command_status():
     t = Terminal(REELTERM, "record", "status.cast", "-c", "echo hi; exit 7")
-    assert os.waitstatus_to_exitcode(t.finish()) == 7
+    assert t.finish() == 7
 
 
 def test_killed_while_recording():
@@ -129,9 +151,9 @@ def test_killed_while_recording():
 
 def test_refusals():
     t = Terminal(REELTERM, "record", "shell.cast")
-    assert os.waitstatus_to_exitcode(t.finish()) == 1 and b"--force" in t.seen
+    assert t.finish() == 1 and b"--force" in t.seen
     t = Terminal(REELTERM, "record", "inner.cast", env={"REELTERM_RECORDING": "1"})
-    assert os.waitstatus_to_exitcode(t.finish()) == 1 and not os.path.exists("inner.cast")
+    assert t.finish() == 1 and not os.path.exists("inner.cast")
 
 
 def test_play_restores():
