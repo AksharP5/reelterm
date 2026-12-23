@@ -100,7 +100,17 @@ pub fn Console.open() -> Console needs { WinConsole, std.sys.Fs, std.sys.Stdio }
     Console { device: .Posix(std.sys.Fs.open("/dev/tty", .ReadWrite)?) }
 }
 
+/// How large the terminal is, within what a recording can hold. One that doesn't know says it has no rows
+/// or columns, as some do over a serial line or in CI.
 pub fn Console.size(c: Console) -> std.sys.Winsize needs { WinConsole, std.sys.Tty } fails { std.sys.IoError } {
+    let size = c.reported_size()?
+    if size.cols == 0 || size.rows == 0 { return std.sys.Winsize { rows: GRID.1.to_u16(), cols: GRID.0.to_u16(), x_pixels: 0, y_pixels: 0 } }
+    let most = MAX_CELLS_PER_SIDE.to_u16()
+    if size.cols > most || size.rows > most { size = std.sys.Winsize { rows: std.num.min(size.rows, most), cols: std.num.min(size.cols, most), x_pixels: 0, y_pixels: 0 } }
+    size
+}
+
+priv fn Console.reported_size(c: Console) -> std.sys.Winsize needs { WinConsole, std.sys.Tty } fails { std.sys.IoError } {
     match c.device {
         .Posix(tty) => std.sys.Tty.winsize(tty)?
         .Windows { output, .. } => {

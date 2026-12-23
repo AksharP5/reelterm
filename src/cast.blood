@@ -322,10 +322,12 @@ pub fn Reel.encode(r: Reel) -> std.bytes.Bytes {
 }
 
 pub fn load(path: str) -> Reel needs { std.sys.Fs } fails { Fault } {
-    let text = try { std.sys.Fs.read_text(path)? } catch {
-        std.Malformed { .. } => fail Fault { msg: "$path is not UTF-8 text" }
-        e => fail Fault { msg: "cannot read $e" }
-    }
+    let bytes = std.sys.Fs.read(path) catch { e => fail Fault { msg: "cannot read $e" } }
+    // A recording cut short can end inside a letter.
+    let whole = bytes.len()
+    while whole > 0 && bytes[whole - 1] != '\n' { whole -= 1 }
+    if whole > 0 && (try std.text.from_utf8(bytes)).is_err() { bytes.truncate(whole) }
+    let text = std.text.from_utf8(bytes) catch { _ => fail Fault { msg: "$path is not UTF-8 text" } }
     try { Reel.parse(text)? } catch {
         Fault { msg } => fail Fault { msg: "$path: $msg" }
     }

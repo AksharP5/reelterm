@@ -175,13 +175,18 @@ priv fn do_record(file: Option<str>, command: Option<str>, take: Option<str>, gr
     let film = film_ending(wanted)
     let path = if film is .Some(ending) { "${wanted[..wanted.len() - ending.len()].clone()}.cast" } else { wanted.clone() }
     // A session is too much to lose to something that could have been checked before it.
+    for made in [path.clone(), wanted.clone()] {
+        if !force && (std.sys.Fs.exists(made) ?? true) { fail Fault { msg: "$made exists; pass --force to replace it" } }
+    }
     if film is .Some(ending) && ending != ".y4m" { let _ = find_encoder(wanted)? }
     if cut is .Some(c) {
         if film is .None { fail Fault { msg: "--cut is for filming; give the film's name too, such as reel.mp4" } }
         let _ = load_cut(c)?
     }
     if command.is_some() && take.is_some() { fail Fault { msg: "give either a command or a take" } }
-    if !force && (std.sys.Fs.exists(path) ?? true) { fail Fault { msg: "$path exists; pass --force to replace it" } }
+    if grid.is_some() && command.is_none() {
+        fail Fault { msg: if take.is_some() { "a take says its own size, in a line such as: size 90x26" } else { "--grid is for a command given with -c; a shell has the size of your terminal" } }
+    }
     let status: Option<u64> = .None
     if take is .Some(script) {
         let text = std.sys.Fs.read_text(script) catch { _ => fail Fault { msg: "cannot read $script" } }
@@ -223,6 +228,8 @@ priv fn render(file: str, output: Option<str>, move s: Settings, fps: Option<u64
     if !raw && film_ending(path) is .None {
         fail Fault { msg: "'$path' does not end in .mp4, .webm, .mov, .mkv, .gif or .y4m" }
     }
+    if raw && (sound || quality.is_some() || encoder.is_some()) { fail Fault { msg: "--sound, --quality and --encoder are for a finished video, and this is raw frames" } }
+    if gif && (sound || quality.is_some() || encoder.is_some()) { fail Fault { msg: "a GIF has no sound, quality or encoder to choose; .mp4 has all three" } }
     let cut = s.read_cut()?
     // A GIF stores every pixel a moving camera shifts, which makes it some forty times larger.
     if gif && s.zoom is .None && cut.zoom is .None { s.zoom = .Some("1") }
@@ -383,7 +390,7 @@ priv fn do_live(path: str, lines: Vec<str>, end: bool, title: str, force: bool, 
 
 priv fn do_redact(file: str, output: Option<str>, patterns: [str], json: bool) needs { std.sys.Fs, std.sys.Stdio } fails { Fault } {
     let path = output ?? beside(file, "-redacted.cast")
-    if path == file { fail Fault { msg: "write the redacted copy to another file, and check it before deleting the original" } }
+    if (std.sys.Fs.resolve(path) ?? path.clone()) == (std.sys.Fs.resolve(file) ?? file.clone()) { fail Fault { msg: "write the redacted copy to another file, and check it before deleting the original" } }
     let reel = load(file)?
     let veil = Veil.new(true, patterns)?
     veil.learn(reel)
